@@ -52,18 +52,21 @@ final class ShareMenu: NSObject {
         return url
     }
 
+    /// ONE pasteboard item carrying every form of the file (file URL, its own bytes, TIFF), so a paste drops a
+    /// single image: two items (URL + image) pasted as two attachments.
     @objc private func copyFile() {
         guard let file, let data = try? Data(contentsOf: file) else { return }
+        let item = NSPasteboardItem()
+        switch file.pathExtension {
+        case "gif": item.setData(data, forType: NSPasteboard.PasteboardType("com.compuserve.gif"))
+        case "png": item.setData(data, forType: .png)
+        default: item.setData(data, forType: NSPasteboard.PasteboardType("public.jpeg"))
+        }
+        if let tiff = NSImage(data: data)?.tiffRepresentation { item.setData(tiff, forType: .tiff) }
+        item.setString(file.absoluteString, forType: .fileURL)
         let pb = NSPasteboard.general
         pb.clearContents()
-        var items: [NSPasteboardWriting] = [file as NSURL]
-        if let img = NSImage(data: data) { items.append(img) }
-        pb.writeObjects(items)
-        switch file.pathExtension {
-        case "gif": pb.setData(data, forType: NSPasteboard.PasteboardType("com.compuserve.gif"))
-        case "png": pb.setData(data, forType: .png)
-        default: break
-        }
+        pb.writeObjects([item])
     }
 
     /// OpenUsage comes forward first so the service's window (a Messages or Mail compose sheet) opens in front,

@@ -271,7 +271,31 @@ final class GIFFillView: NSView, @MainActor NSSharingServicePickerDelegate {
         guard currentData != nil else { return nil }
         let m = NSMenu()
         m.addItem(withTitle: "Copy Meme", action: #selector(copyMeme), keyEquivalent: "").target = self
-        m.addItem(withTitle: "Share…", action: #selector(shareMeme), keyEquivalent: "").target = self
+        // A Share submenu with the system's services (AirDrop, Messages, Mail…): the share picker popover can't
+        // draw from a menu-bar panel, so each service is offered directly.
+        if let url = memeFile() {
+            let share = NSMenuItem(title: "Share", action: nil, keyEquivalent: "")
+            let sub = NSMenu()
+            let services = NSSharingService.sharingServices(forItems: [url])
+            // Messages has no share service for files on this macOS: open the meme in Messages instead.
+            if let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.MobileSMS") {
+                let item = NSMenuItem(title: "Messages", action: #selector(openInMessages), keyEquivalent: "")
+                item.image = NSWorkspace.shared.icon(forFile: app.path)
+                item.image?.size = NSSize(width: 16, height: 16)
+                item.target = self
+                sub.addItem(item)
+            }
+            for service in services {
+                let item = NSMenuItem(title: service.menuItemTitle, action: #selector(shareVia(_:)), keyEquivalent: "")
+                item.image = service.image
+                item.representedObject = service
+                item.target = self
+                sub.addItem(item)
+            }
+            share.submenu = sub
+            share.isEnabled = !sub.items.isEmpty
+            m.addItem(share)
+        }
         m.addItem(withTitle: "Save to Photos", action: #selector(saveToPhotos), keyEquivalent: "").target = self
         m.addItem(withTitle: "Save to Downloads", action: #selector(saveMeme), keyEquivalent: "").target = self
         return m
@@ -316,6 +340,24 @@ final class GIFFillView: NSView, @MainActor NSSharingServicePickerDelegate {
         if let img = NSImage(data: data) { items.append(img) }
         pb.writeObjects(items)
         if url.pathExtension == "gif" { pb.setData(data, forType: NSPasteboard.PasteboardType("com.compuserve.gif")) }
+    }
+
+    /// Sends the meme file to the chosen service. OpenUsage comes forward first so the service's window (a Messages
+    /// or Mail compose sheet) opens in front, and the panel stays open meanwhile.
+    @objc private func shareVia(_ sender: NSMenuItem) {
+        guard let service = sender.representedObject as? NSSharingService, let url = memeFile() else { return }
+        PanelDismissalHold.hold()
+        NSApp.activate(ignoringOtherApps: true)
+        DispatchQueue.main.async {
+            service.perform(withItems: [url])
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { PanelDismissalHold.release() }
+        }
+    }
+
+    @objc private func openInMessages() {
+        guard let url = memeFile(),
+              let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.MobileSMS") else { return }
+        NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
     }
 
     @objc private func shareMeme() {

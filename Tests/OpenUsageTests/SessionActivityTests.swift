@@ -62,13 +62,13 @@ struct SessionActivityTests {
 @Suite("Usage limit reset time")
 struct LimitResetTests {
     @Test func parsesResetTimes() {
-        var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "Europe/Prague")!
+        var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "America/New_York")!
         let stop = cal.date(from: DateComponents(year: 2026, month: 12, day: 4, hour: 22, minute: 15))!
-        let a = LimitReset.date(from: "You've hit your 5-hour limit · resets 3am (Europe/Prague)", after: stop)!
+        let a = LimitReset.date(from: "You've hit your 5-hour limit · resets 3am (America/New_York)", after: stop)!
         #expect(cal.dateComponents([.day, .hour, .minute], from: a) == DateComponents(day: 5, hour: 3, minute: 0))
-        let b = LimitReset.date(from: "You've hit your 5-hour limit · resets 11:40pm (Europe/Prague)", after: stop)!
+        let b = LimitReset.date(from: "You've hit your 5-hour limit · resets 11:40pm (America/New_York)", after: stop)!
         #expect(cal.dateComponents([.day, .hour, .minute], from: b) == DateComponents(day: 4, hour: 23, minute: 40))
-        let c = LimitReset.date(from: "You've hit your weekly limit · resets Dec 8, 9am (Europe/Prague)", after: stop)!
+        let c = LimitReset.date(from: "You've hit your weekly limit · resets Dec 8, 9am (America/New_York)", after: stop)!
         #expect(cal.dateComponents([.month, .day, .hour], from: c) == DateComponents(month: 12, day: 8, hour: 9))
     }
 }

@@ -109,7 +109,7 @@ private struct CardSurfaceModifier: ViewModifier {
         content.background {
             switch treatment {
             case .opaque:
-                // Worklog's glass card: the page's colour glow shows through a little, a soft light falls from the
+                // Glass card: the page's colour glow shows through a little, a soft light falls from the
                 // top, and a hairline catches it along the upper edge.
                 Theme.cardShape
                     .fill(Theme.traySurface.opacity(0.66))
@@ -133,7 +133,7 @@ private struct CardSurfaceModifier: ViewModifier {
     }
 }
 
-/// The still colour glows behind the dashboard's glass cards (Worklog's aurora). Drawn once: no animation, no cost.
+/// The still colour glows behind the dashboard's glass cards. Drawn once: no animation, no cost.
 struct AuroraBackdrop: View {
     @Environment(\.colorScheme) private var scheme
 
@@ -154,7 +154,7 @@ struct AuroraBackdrop: View {
     }
 }
 
-/// One pass of light across a surface, played once each time `active` turns on (Worklog's achievement shine). Not a loop.
+/// One pass of light across a surface, played once each time `active` turns on. Not a loop.
 struct Sheen: View {
     let active: Bool
     var delay: Double = 0.3

@@ -1,7 +1,7 @@
 import AppKit
 import ApplicationServices
 
-/// Reads the reset time out of Claude Code's limit notice ("You've hit your 5-hour limit · resets 9:10pm (Europe/Prague)").
+/// Reads the reset time out of Claude Code's limit notice ("You've hit your 5-hour limit · resets 9:10pm (America/New_York)").
 enum LimitReset {
     static func date(from text: String, after stop: Date) -> Date? {
         guard let m = text.range(of: #"resets\s+(?:([A-Z][a-z]{2})\s+(\d{1,2}),?\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)"#, options: [.regularExpression, .caseInsensitive]) else { return nil }

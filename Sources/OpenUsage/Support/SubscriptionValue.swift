@@ -46,7 +46,7 @@ struct SubscriptionValue: Equatable {
     private static let companyNames = ["claude": "Anthropic", "codex": "OpenAI"]
 }
 
-/// Monthly plan prices in EUR including Czech VAT. Claude Pro is from the user's own receipt
+/// Monthly plan prices in EUR including VAT. Claude Pro is from a billing receipt
 /// (€18 + 21 % VAT); the rest are list prices. Override any of them with
 /// `defaults write com.robinebers.openusage subscriptionEUR.<provider> <price>`.
 enum SubscriptionPrices {

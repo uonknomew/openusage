@@ -157,7 +157,7 @@ struct TaskPanelView: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    /// Worklog's backdrop: soft glows of the panel's mood colour behind the glass cards. Still (drawn once), so it costs nothing.
+    /// The backdrop: soft glows of the panel's mood colour behind the glass cards. Still (drawn once), so it costs nothing.
     private var aurora: some View {
         let mood = waiting > 0 ? PacerStyle.amber : running > 0 ? PacerStyle.orange : PacerStyle.green
         return ZStack {
@@ -291,7 +291,7 @@ struct TaskPanelView: View {
 
 }
 
-/// A session as a Worklog-style glass card: state colour on the left edge bleeding into the glass, a glowing ring,
+/// A session as a glass card: state colour on the left edge bleeding into the glass, a glowing ring,
 /// a small-caps state tag, and a thin progress bar while it works. The card that just finished gets one sheen sweep.
 /// Shared by the floating task panel and the dashboard, so the two cannot drift apart.
 struct SessionCard: View {

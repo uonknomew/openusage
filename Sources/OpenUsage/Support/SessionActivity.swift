@@ -158,7 +158,7 @@ struct SessionActivity: Equatable {
         let last = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty } ?? ""
         let plain = last.replacingOccurrences(of: #"`[^`]*`|https?://\S+"#, with: "", options: .regularExpression).lowercased()
         if plain.contains("?") || plain.contains("？") { return true }
-        return ["waiting on you", "waiting for you", "waiting on who", "waiting on which", "still waiting on", "čekám na tebe", "čekám na tvou"]
+        return ["waiting on you", "waiting for you", "waiting on who", "waiting on which", "still waiting on"]
             .contains { plain.contains($0) }
     }
 }

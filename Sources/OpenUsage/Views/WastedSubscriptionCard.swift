@@ -21,7 +21,7 @@ struct WastedSubscriptionCard: View {
     /// The dashboard's view tree lives on between opens, so a fresh meme and joke are dealt on every open, not on appear.
     @Environment(\.popoverIsVisible) private var popoverShown
     var forceHeld = false
-    @State private var rates = CZKRates.cached
+    @State private var rates = FXRates.cached
     @AppStorage(Money.key) private var currency = Money.defaultCode
 
     private var value: SubscriptionValue {
@@ -54,13 +54,13 @@ struct WastedSubscriptionCard: View {
             .id(Self.scrollID)
             .onTapGesture { react() }
             .padding(.top, density.sectionSpacing)
-            .task { rates = await CZKRates.current() }
+            .task { rates = await FXRates.current() }
             .onAppear { jokeSeed = Int.random(in: 0..<10_000); if forceHeld { isHeld = true } }
             .onChange(of: popoverShown) { _, shown in
                 if shown { jokeSeed &+= 1 + Int.random(in: 0..<997) }   // never the same meme twice in a row
             }
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("Wasted \(Self.czk(value.wastedCZK)) of subscription money in the last 30 days")
+            .accessibilityLabel("Wasted \(Self.money(value.wastedEUR)) of subscription money in the last 30 days")
         }
     }
 
@@ -130,12 +130,12 @@ struct WastedSubscriptionCard: View {
 
     /// Glanceable: one big number, the multiple, and one short line per provider. Detail lives in the tooltip.
     private func details(_ value: SubscriptionValue) -> some View {
-        let total = value.rows.reduce(0) { $0 + max(0, $1.wastedCZK) }
+        let total = value.rows.reduce(0) { $0 + max(0, $1.wastedEUR) }
         let meme = Meme.pick(multiple: value.multiple, seed: jokeSeed)
         return VStack(alignment: .leading, spacing: 10) {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
-                Text(Self.czk(total))
+                Text(Self.money(total))
                     .font(.system(size: density.headerPointSize + 9, weight: .bold, design: .rounded))
                     .monospacedDigit()
                 Spacer(minLength: 8)
@@ -148,13 +148,13 @@ struct WastedSubscriptionCard: View {
                 ForEach(value.rows) { row in
                     HStack(spacing: 5) {
                         Circle().fill(TotalSpendPalette.color(for: row.providerID)).frame(width: 7, height: 7)
-                        Text("\(row.company) \(Self.czk(row.wastedCZK))")
+                        Text("\(row.company) \(Self.money(row.wastedEUR))")
                             .font(.system(size: density.supportingPointSize, weight: .medium))
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
                             .lineLimit(1)
                     }
-                    .help("Used \(Self.czk(row.apiCZK)) at API prices, paid \(Self.czk(row.paidCZK)) for \(row.plan.isEmpty ? "the plan" : row.plan)")
+                    .help("Used \(Self.money(row.apiEUR)) at API prices, paid \(Self.money(row.paidEUR)) for \(row.plan.isEmpty ? "the plan" : row.plan)")
                 }
             }
             Text(meme.joke)
@@ -180,11 +180,11 @@ struct WastedSubscriptionCard: View {
         }
         }
         .padding(.top, 8)
-        .help(rates.date.isEmpty ? "Estimated from local logs." : "Estimated from local logs · ČNB rates \(rates.date)")
+        .help(rates.date.isEmpty ? "Estimated from local logs." : "Estimated from local logs · ECB rates \(rates.date)")
     }
 
-    /// An amount in the user's chosen currency (the name stays: every caller passes CZK in).
-    static func czk(_ amount: Double) -> String { Money.format(czk: amount) }
+    /// An amount in the user's chosen currency (callers pass euros).
+    static func money(_ amount: Double) -> String { Money.format(eur: amount) }
 }
 
 /// The branded image behind "Share how much you've wasted", in the same family as the other share cards.
@@ -195,7 +195,7 @@ struct WastedShareCardView: View {
     let appearance: ColorScheme
 
     var body: some View {
-        let total = value.rows.reduce(0) { $0 + max(0, $1.wastedCZK) }
+        let total = value.rows.reduce(0) { $0 + max(0, $1.wastedEUR) }
         ShareCardChrome(appearance: appearance) {
             HStack(spacing: 7) {
                 Image(systemName: "flame.fill").foregroundStyle(.orange)
@@ -203,7 +203,7 @@ struct WastedShareCardView: View {
             }
             .font(.system(size: 13, weight: .semibold))
             HStack(alignment: .firstTextBaseline) {
-                Text(WastedSubscriptionCard.czk(total))
+                Text(WastedSubscriptionCard.money(total))
                     .font(.system(size: 34, weight: .bold, design: .rounded))
                     .monospacedDigit()
                 Spacer(minLength: 8)
@@ -220,7 +220,7 @@ struct WastedShareCardView: View {
                 ForEach(value.rows) { row in
                     HStack(spacing: 6) {
                         Circle().fill(TotalSpendPalette.color(for: row.providerID)).frame(width: 8, height: 8)
-                        Text("\(row.company) \(WastedSubscriptionCard.czk(row.wastedCZK))")
+                        Text("\(row.company) \(WastedSubscriptionCard.money(row.wastedEUR))")
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(.secondary)
                             .monospacedDigit()

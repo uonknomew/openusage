@@ -9,8 +9,8 @@ import Testing
 struct WastedShareCardRenderTests {
     @Test func rendersShareImage() throws {
         let value = SubscriptionValue(rows: [
-            .init(providerID: "claude", company: "Anthropic", plan: "Max", apiCZK: 61_000, paidCZK: 2_500),
-            .init(providerID: "codex", company: "OpenAI", plan: "Plus", apiCZK: 9_400, paidCZK: 500),
+            .init(providerID: "claude", company: "Anthropic", plan: "Max", apiEUR: 2_500, paidEUR: 100),
+            .init(providerID: "codex", company: "OpenAI", plan: "Plus", apiEUR: 390, paidEUR: 23),
         ])
         var still: CGImage?
         if let p = ProcessInfo.processInfo.environment["OPENUSAGE_SHARE_MEME"],

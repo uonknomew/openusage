@@ -102,7 +102,7 @@ struct SettingsScreen: View {
                     .settingsSwitchStyle()
             }
             // Live memes on the wasted-money card, pulled from Reddit. Off by default: edgy content.
-            // The wasted-money card's currency, converted at the Czech National Bank's daily fixing.
+            // The wasted-money card's currency, converted at the European Central Bank's daily rates.
             row("Currency") {
                 Picker("", selection: $currency) {
                     ForEach(Money.choices, id: \.self) { code in

@@ -12,6 +12,9 @@ struct WastedSubscriptionCard: View {
 
     @State private var isHeld = false
     @State private var pressed = false
+    /// The share menu is open: the card stays unfolded under it.
+    @State private var sharing = false
+    @Environment(\.colorScheme) private var colorScheme
     /// Height ÷ width of the meme on show, so the full-width box matches it.
     @State private var memeAspect: CGFloat = 0.75
     @State private var jokeSeed = Int.random(in: 0..<10_000)
@@ -44,6 +47,7 @@ struct WastedSubscriptionCard: View {
             .scaleEffect(pressed ? 0.97 : 1)
             .contentShape(Rectangle())
             .onHover { inside in
+                guard !sharing else { return }
                 withAnimation(.easeOut(duration: inside ? 0.25 : 0.15)) { isHeld = inside }
                 if inside { Self.scrollIntoView(after: 0.28) }
             }
@@ -91,7 +95,37 @@ struct WastedSubscriptionCard: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             Spacer(minLength: 0)
+            if isHeld && !forceHeld {
+                Button { shareWasted() } label: {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Share how much you've wasted")
+                .transition(.opacity)
+            }
         }
+    }
+
+    /// Renders the shareable "wasted" image (amount, multiple, providers, joke, the meme on show) and opens the
+    /// share menu for it: Copy Image, Share (Messages, AirDrop, Mail…), Save to Photos, Save to Downloads.
+    private func shareWasted() {
+        let value = value
+        let meme = Meme.pick(multiple: value.multiple, seed: jokeSeed)
+        let card = WastedShareCardView(value: value, joke: meme.joke,
+                                       still: MemeFeed.isEnabled ? GIFFillView.lastStill : nil,
+                                       appearance: colorScheme)
+        guard let image = ShareCardRenderer.image(for: card), let png = ShareCardRenderer.pngData(from: image),
+              let url = ShareMenu.cacheFile(png, name: "OpenUsage wasted", ext: "png") else { NSSound.beep(); return }
+        let menu = ShareMenu.shared.menu(for: url, copyTitle: "Copy Image", downloadsName: "OpenUsage wasted")
+        sharing = true
+        PanelDismissalHold.hold()
+        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)   // modal until the menu closes
+        PanelDismissalHold.release()
+        sharing = false
     }
 
     /// Glanceable: one big number, the multiple, and one short line per provider. Detail lives in the tooltip.
@@ -153,6 +187,61 @@ struct WastedSubscriptionCard: View {
     static func czk(_ amount: Double) -> String { Money.format(czk: amount) }
 }
 
+/// The branded image behind "Share how much you've wasted", in the same family as the other share cards.
+struct WastedShareCardView: View {
+    let value: SubscriptionValue
+    let joke: String
+    let still: CGImage?
+    let appearance: ColorScheme
+
+    var body: some View {
+        let total = value.rows.reduce(0) { $0 + max(0, $1.wastedCZK) }
+        ShareCardChrome(appearance: appearance) {
+            HStack(spacing: 7) {
+                Image(systemName: "flame.fill").foregroundStyle(.orange)
+                Text("Wasted · last 30 days").foregroundStyle(.secondary)
+            }
+            .font(.system(size: 13, weight: .semibold))
+            HStack(alignment: .firstTextBaseline) {
+                Text(WastedSubscriptionCard.czk(total))
+                    .font(.system(size: 34, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                Spacer(minLength: 8)
+                Text(String(format: "%.0f×", value.multiple))
+                    .font(.system(size: 26, weight: .bold, design: .rounded))
+                    .foregroundStyle(.orange)
+                    .monospacedDigit()
+            }
+            Text("more than my subscriptions cost, at API prices")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+                .padding(.top, -8)
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(value.rows) { row in
+                    HStack(spacing: 6) {
+                        Circle().fill(TotalSpendPalette.color(for: row.providerID)).frame(width: 8, height: 8)
+                        Text("\(row.company) \(WastedSubscriptionCard.czk(row.wastedCZK))")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+            }
+            Text(joke)
+                .font(.system(size: 14, weight: .semibold))
+                .fixedSize(horizontal: false, vertical: true)
+            if let still, still.width > 0 {
+                let aspect = min(1.25, max(0.45, CGFloat(still.height) / CGFloat(still.width)))
+                Image(decorative: still, scale: 1)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: ShareCardView.width - 32, height: (ShareCardView.width - 32) * aspect)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+        }
+    }
+}
+
 /// Self-check: `OPENUSAGE_SNAPSHOT_WASTED=/path/prefix` renders the held card in light and dark to PNGs
 /// once data has loaded, so the look can be checked without opening the panel.
 @MainActor
@@ -209,7 +298,7 @@ struct AnimatedGIF: NSViewRepresentable {
     }
 }
 
-final class GIFFillView: NSView, @MainActor NSSharingServicePickerDelegate {
+final class GIFFillView: NSView {
     private var loaded: String?
     /// The bytes of the meme on show (GIF, PNG or JPEG), for Copy / Share / Save.
     private var currentData: Data?
@@ -273,37 +362,8 @@ final class GIFFillView: NSView, @MainActor NSSharingServicePickerDelegate {
 
     /// Right-click: copy, share or save the meme on show, so it can be sent to people.
     override func menu(for event: NSEvent) -> NSMenu? {
-        guard currentData != nil else { return nil }
-        let m = NSMenu()
-        m.addItem(withTitle: "Copy Meme", action: #selector(copyMeme), keyEquivalent: "").target = self
-        // A Share submenu with the system's services (AirDrop, Messages, Mail…): the share picker popover can't
-        // draw from a menu-bar panel, so each service is offered directly.
-        if let url = memeFile() {
-            let share = NSMenuItem(title: "Share", action: nil, keyEquivalent: "")
-            let sub = NSMenu()
-            let services = NSSharingService.sharingServices(forItems: [url])
-            // Messages has no share service for files on this macOS: open the meme in Messages instead.
-            if let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.MobileSMS") {
-                let item = NSMenuItem(title: "Messages", action: #selector(openInMessages), keyEquivalent: "")
-                item.image = NSWorkspace.shared.icon(forFile: app.path)
-                item.image?.size = NSSize(width: 16, height: 16)
-                item.target = self
-                sub.addItem(item)
-            }
-            for service in services {
-                let item = NSMenuItem(title: service.menuItemTitle, action: #selector(shareVia(_:)), keyEquivalent: "")
-                item.image = service.image
-                item.representedObject = service
-                item.target = self
-                sub.addItem(item)
-            }
-            share.submenu = sub
-            share.isEnabled = !sub.items.isEmpty
-            m.addItem(share)
-        }
-        m.addItem(withTitle: "Save to Photos", action: #selector(saveToPhotos), keyEquivalent: "").target = self
-        m.addItem(withTitle: "Save to Downloads", action: #selector(saveMeme), keyEquivalent: "").target = self
-        return m
+        guard let url = memeFile() else { return nil }
+        return ShareMenu.shared.menu(for: url, copyTitle: "Copy Meme", downloadsName: "OpenUsage meme")
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -313,92 +373,16 @@ final class GIFFillView: NSView, @MainActor NSSharingServicePickerDelegate {
         PanelDismissalHold.release()
     }
 
-    /// The share picker (and the service it opens) keeps the panel open until a choice is made or it is dismissed.
-    private var holdingForShare = false
-    func sharingServicePicker(_ picker: NSSharingServicePicker, didChoose service: NSSharingService?) {
-        guard holdingForShare else { return }
-        // Give the chosen service's own window a moment to take over before outside clicks count again.
-        DispatchQueue.main.asyncAfter(deadline: .now() + (service == nil ? 0 : 0.6)) { [weak self] in
-            guard let self, self.holdingForShare else { return }
-            self.holdingForShare = false
-            PanelDismissalHold.release()
-        }
-    }
-
     /// The meme as a real file with the right extension (Messages and Mail keep a GIF animated only as a file).
     private func memeFile() -> URL? {
         guard let data = currentData, let src = CGImageSourceCreateWithData(data as CFData, nil),
               let type = CGImageSourceGetType(src) as String? else { return nil }
         let ext = type.contains("gif") ? "gif" : type.contains("png") ? "png" : "jpg"
-        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("OpenUsage/Memes")
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent("meme-\(abs(data.hashValue)).\(ext)")
-        if !FileManager.default.fileExists(atPath: url.path) { try? data.write(to: url) }
-        return url
+        return ShareMenu.cacheFile(data, name: "meme-\(abs(data.hashValue))", ext: ext)
     }
 
-    @objc private func copyMeme() {
-        guard let url = memeFile(), let data = currentData else { return }
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        var items: [NSPasteboardWriting] = [url as NSURL]
-        if let img = NSImage(data: data) { items.append(img) }
-        pb.writeObjects(items)
-        if url.pathExtension == "gif" { pb.setData(data, forType: NSPasteboard.PasteboardType("com.compuserve.gif")) }
-    }
-
-    /// Sends the meme file to the chosen service. OpenUsage comes forward first so the service's window (a Messages
-    /// or Mail compose sheet) opens in front, and the panel stays open meanwhile.
-    @objc private func shareVia(_ sender: NSMenuItem) {
-        guard let service = sender.representedObject as? NSSharingService, let url = memeFile() else { return }
-        PanelDismissalHold.hold()
-        NSApp.activate(ignoringOtherApps: true)
-        DispatchQueue.main.async {
-            service.perform(withItems: [url])
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { PanelDismissalHold.release() }
-        }
-    }
-
-    @objc private func openInMessages() {
-        guard let url = memeFile(),
-              let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.MobileSMS") else { return }
-        NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
-    }
-
-    @objc private func shareMeme() {
-        guard let url = memeFile() else { return }
-        let picker = NSSharingServicePicker(items: [url])
-        picker.delegate = self
-        if !holdingForShare { holdingForShare = true; PanelDismissalHold.hold() }
-        picker.show(relativeTo: bounds, of: self, preferredEdge: .minY)
-    }
-
-    /// Adds the meme to the Photos library (and so to iCloud Photos when that is on). Asks for add-only access once.
-    @objc private func saveToPhotos() {
-        guard let url = memeFile() else { return }
-        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
-            guard status == .authorized || status == .limited else {
-                AppLog.warn(.notifications, "Save meme to Photos: access \(status.rawValue), not saved")
-                return
-            }
-            PHPhotoLibrary.shared().performChanges({
-                PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: url, options: nil)
-            }) { ok, error in
-                AppLog.info(.notifications, "Save meme to Photos: \(ok ? "saved" : "failed \(error?.localizedDescription ?? "")")")
-            }
-        }
-    }
-
-    @objc private func saveMeme() {
-        guard let url = memeFile() else { return }
-        let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
-        var dest = downloads.appendingPathComponent("OpenUsage meme.\(url.pathExtension)")
-        var n = 2
-        while FileManager.default.fileExists(atPath: dest.path) {
-            dest = downloads.appendingPathComponent("OpenUsage meme \(n).\(url.pathExtension)"); n += 1
-        }
-        try? FileManager.default.copyItem(at: url, to: dest)
-    }
+    /// The first frame of the live meme on show, for the shareable "wasted" image.
+    nonisolated(unsafe) static var lastStill: CGImage?
 
     private func play(_ src: CGImageSource) {
         player.removeAllAnimations()
@@ -413,6 +397,7 @@ final class GIFFillView: NSView, @MainActor NSSharingServicePickerDelegate {
             delays.append(d < 0.02 ? 0.1 : d)   // browsers treat tiny delays as 0.1 s
         }
         player.contents = frames.first
+        if loaded?.hasPrefix("feed:") == true { Self.lastStill = frames.first }
         if let f = frames.first, f.width > 0 {
             let aspect = CGFloat(f.height) / CGFloat(f.width)
             DispatchQueue.main.async { [weak self] in self?.onAspect(aspect) }

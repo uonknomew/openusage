@@ -10,7 +10,7 @@ A fork of [robinebers/openusage](https://github.com/robinebers/openusage) that a
 - **Auto-clear.** A finished task disappears once you've opened it in the Claude app, by any route.
 - **Running count in the menu bar.** A small counter next to the icon shows how many tasks are running.
 - **Bars that look busy when they are.** The Claude and Codex limit bars stream light and pulse while a task of theirs is running.
-- **Session sounds.** One sound when a task finishes, another when it needs you. Drop your own `OpenUsage Done` and `OpenUsage Needs You` files into `~/Library/Sounds` to replace the defaults.
+- **Session sounds.** One sound when a task finishes, another when it needs you. Put your own `OpenUsage Done` and `OpenUsage Needs You` files in `~/Library/Sounds`; fill `~/Library/Sounds/OpenUsage Done Pool` with sounds and every finished task plays a random one (never the same twice in a row). Easter eggs: about one finish in twelve plays a random sound from `~/Library/Sounds/OpenUsage Eggs` instead. No sounds ship with the app, bring your own.
 - **What your subscription saved you.** Hover the card under the stats to see what the last 30 days would have cost at API prices, in any currency (suggested from your Mac's region). Optional live memes (off by default, edgy). Right-click a meme to copy, share or save it to Photos.
 - **Codex noise filtered.** One-shot `codex exec` runs started by other tools don't clutter the list.
 

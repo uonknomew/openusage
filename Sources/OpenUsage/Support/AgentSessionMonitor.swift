@@ -12,12 +12,36 @@ enum SessionSound {
 
     /// Your own pair in ~/Library/Sounds, one per event; kept outside the app so no game audio ships with it.
     static let doneName = "OpenUsage Done"
+    /// Drop any short sounds into this folder; one of them replaces the done sound about once in twelve finishes.
+    static let eggFolder = URL(fileURLWithPath: NSHomeDirectory() + "/Library/Sounds/OpenUsage Eggs")
+    static let eggChance = 1.0 / 12
+    /// When this folder has sounds, every finished task plays a random one of them (never the same twice in a row).
+    static let donePool = URL(fileURLWithPath: NSHomeDirectory() + "/Library/Sounds/OpenUsage Done Pool")
+    nonisolated(unsafe) private static var lastPick: String?
+
+    static func randomFromPool() -> String? {
+        let files = ((try? FileManager.default.contentsOfDirectory(at: donePool, includingPropertiesForKeys: nil)) ?? [])
+            .filter { ["wav", "aif", "aiff", "caf", "m4a", "mp3"].contains($0.pathExtension.lowercased()) }.map(\.path)
+        guard !files.isEmpty else { return nil }
+        let pick = (files.count > 1 ? files.filter { $0 != lastPick } : files).randomElement()
+        lastPick = pick
+        return pick
+    }
+
+    /// A random easter-egg sound file path, or nil this time (most of the time, or when the folder is empty).
+    static func easterEgg(roll: Double = Double.random(in: 0..<1)) -> String? {
+        guard roll < eggChance else { return nil }
+        let files = (try? FileManager.default.contentsOfDirectory(at: eggFolder, includingPropertiesForKeys: nil)) ?? []
+        let sounds = files.filter { ["wav", "aif", "aiff", "caf", "m4a", "mp3"].contains($0.pathExtension.lowercased()) }
+        return sounds.randomElement()?.path
+    }
     static let needsYouName = "OpenUsage Needs You"
 
     /// The sound to play for an event, or nil for silence. An explicit `agentProgress.sound` wins; otherwise the
     /// done / needs-you pair from ~/Library/Sounds when present, else the system default.
     static func resolved(for phase: AgentRequest.Phase = .done, defaults: UserDefaults = .standard) -> String? {
         if let name = defaults.string(forKey: storeKey) { return name == none || name.isEmpty ? nil : name }
+        if phase == .done, let pick = randomFromPool() { return pick }
         let own = phase == .needsYou ? needsYouName : doneName
         return NSSound(named: NSSound.Name(own)) != nil ? own : defaultName
     }
@@ -34,7 +58,9 @@ struct SystemSessionSoundPlayer: SessionSoundPlaying {
     func play(_ name: String) {
         // NSSound(named:) searches ~/Library/Sounds and /System/Library/Sounds. A fresh copy each time so two
         // sessions finishing together both sound instead of the second being swallowed.
-        guard let sound = NSSound(named: NSSound.Name(name))?.copy() as? NSSound else { return }
+        // A full path plays that file (easter eggs live in a subfolder NSSound(named:) doesn't search).
+        let base = name.hasPrefix("/") ? NSSound(contentsOf: URL(fileURLWithPath: name), byReference: true) : NSSound(named: NSSound.Name(name))
+        guard let sound = base?.copy() as? NSSound else { return }
         sound.volume = SessionSound.volume
         sound.play()
     }
@@ -133,7 +159,10 @@ final class AgentSessionMonitor {
         let events = tracker.events(in: fresh)
         // One sound however many sessions changed in this poll, then the panel shows which.
         let lead = events.first(where: { $0.phase == .needsYou }) ?? events.first
-        if let lead, let name = SessionSound.resolved(for: lead.phase) { player.play(name) }
+        if let lead, let name = SessionSound.resolved(for: lead.phase) {
+            // Easter egg: now and then a finished task plays a random sound from ~/Library/Sounds/OpenUsage Eggs instead.
+            if lead.phase == .done, let egg = SessionSound.easterEgg() { player.play(egg) } else { player.play(name) }
+        }
         if let first = events.first(where: { $0.phase == .needsYou }) ?? events.first { onEvent?(first) }
         var visible = fresh
         for r in fresh where SessionSeenRule.isSeen(r, claudeIsFrontmost: claudeIsFrontmost, onScreenDesktopID: onScreen) {

@@ -72,3 +72,11 @@ struct LimitResetTests {
         #expect(cal.dateComponents([.month, .day, .hour], from: c) == DateComponents(month: 12, day: 8, hour: 9))
     }
 }
+
+@Suite("Easter-egg sounds")
+struct EasterEggTests {
+    @Test func rareAndOnlyFromTheFolder() {
+        #expect(SessionSound.easterEgg(roll: 0.5) == nil)
+        if let egg = SessionSound.easterEgg(roll: 0) { #expect(egg.hasPrefix(SessionSound.eggFolder.path)) }
+    }
+}

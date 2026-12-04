@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Fill OpenUsage's sound folders from games already installed on this Mac.
+"""Fill OpenUsage's sound folders from games already installed on this Mac
+(Cruelty Squad, Minecraft, Geometry Dash).
 
-No game audio ships with this repo: it is read from your own copies of
-Cruelty Squad and Minecraft (Java). Needs ffmpeg. Existing files are kept.
+No game audio ships with this repo: it is read from your own copies. Needs ffmpeg. Existing files are kept.
 
     python3 script/fetch_game_sounds.py [--out DIR] [--pck FILE]
 """
@@ -13,6 +13,8 @@ DONE = "Jumpboost pickup_health targetacquired orbwalk wood01 QuakeJump fishcatc
 EGGS = "IED_laugh runpig screamsplosion UI_grunt civilian_pain_1 heartbeat Seeyou mutant_pain_2 helpme kickgrunt".split()
 GHAST = ["ghast/" + n for n in "moan1 moan2 moan3 moan4 moan5 moan6 moan7 charge affectionate_scream scream1 scream3 death".split()]
 GHAST += ["ghastling/ghastling%d" % n for n in (1, 2, 4)]
+GD_DONE = "achievement_01 highscoreGet02 reward01 secretKey goldKey gold02 chestOpen01 crystal01 buyItem01 playSound_01".split()
+GD_EGGS = "explode_11 quitSound_01 grunt01 grunt03 magicExplosion door001".split()
 PCK_PLACES = [
     HOME + "/Library/Application Support/Steam/steamapps/common/Cruelty Squad/crueltysquad.pck",
     HOME + "/Library/Application Support/*/prefix/drive_c/Program Files*/Steam/steamapps/common/Cruelty Squad/crueltysquad.pck",
@@ -139,6 +141,18 @@ def main():
                 missing.append(name)
     else:
         print("Minecraft not found, skipped (use --minecraft)")
+
+    gd = HOME + "/Library/Application Support/Steam/steamapps/common/Geometry Dash/Geometry Dash.app/Contents/Resources"
+    if os.path.isdir(gd):
+        for names, folder, length, fade_start in ((GD_DONE, pool, 2.5, 2.0), (GD_EGGS, eggs, 2.2, 1.8)):
+            for name in names:
+                src = "%s/%s.ogg" % (gd, name)
+                if os.path.exists(src):
+                    add(src, folder + "/gd-%s.wav" % name, length, fade_start)
+                else:
+                    missing.append(name)
+    else:
+        print("Geometry Dash not found, skipped")
 
     print("added %d sounds to %s" % (added, args.out))
     if missing:

@@ -12,6 +12,7 @@ enum MemeFeed {
     nonisolated(unsafe) private static var urls: [URL] = []
     nonisolated(unsafe) private static var fetchedAt = Date.distantPast
     nonisolated(unsafe) private static var images: [URL: Data] = [:]
+    nonisolated(unsafe) private static var lastShown: URL?
     private static let lock = NSLock()
 
     /// A random meme image (raw bytes: PNG, JPEG or GIF), or nil when nothing could be fetched.
@@ -20,7 +21,10 @@ enum MemeFeed {
         await refreshIfStale()
         let list = lock.withLock { urls }
         guard !list.isEmpty else { return nil }
-        let url = list[abs(seed) % list.count]
+        var url = list[abs(seed) % list.count]
+        // Never the same meme twice in a row.
+        if list.count > 1, url == lock.withLock({ lastShown }) { url = list[(abs(seed) + 1) % list.count] }
+        lock.withLock { lastShown = url }
         if let hit = lock.withLock({ images[url] }) { return hit }
         guard let (data, response) = try? await URLSession.shared.data(from: url),
               (response as? HTTPURLResponse)?.statusCode == 200, CGImageSourceCreateWithData(data as CFData, nil) != nil else { return nil }

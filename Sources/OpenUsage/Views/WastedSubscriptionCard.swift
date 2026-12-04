@@ -15,6 +15,8 @@ struct WastedSubscriptionCard: View {
     /// Height ÷ width of the meme on show, so the full-width box matches it.
     @State private var memeAspect: CGFloat = 0.75
     @State private var jokeSeed = Int.random(in: 0..<10_000)
+    /// The dashboard's view tree lives on between opens, so a fresh meme and joke are dealt on every open, not on appear.
+    @Environment(\.popoverIsVisible) private var popoverShown
     var forceHeld = false
     @State private var rates = CZKRates.cached
     @AppStorage(Money.key) private var currency = Money.defaultCode
@@ -50,6 +52,9 @@ struct WastedSubscriptionCard: View {
             .padding(.top, density.sectionSpacing)
             .task { rates = await CZKRates.current() }
             .onAppear { jokeSeed = Int.random(in: 0..<10_000); if forceHeld { isHeld = true } }
+            .onChange(of: popoverShown) { _, shown in
+                if shown { jokeSeed &+= 1 + Int.random(in: 0..<997) }   // never the same meme twice in a row
+            }
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Wasted \(Self.czk(value.wastedCZK)) of subscription money in the last 30 days")
         }

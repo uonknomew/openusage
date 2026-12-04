@@ -98,6 +98,8 @@ final class WidgetDataStore {
     /// bulk — so the recorder can roll daily usage and error counts up into one event per provider per
     /// day. `nil` (and so a no-op) in tests and previews. Not observable UI state.
     @ObservationIgnored var onRefreshOutcome: (@MainActor (String, RefreshOutcome, ErrorCategory?, Bool) -> Void)?
+    /// Receives only successful live quota samples, never restored cache or pacing estimates.
+    @ObservationIgnored var onLiveQuotaSamples: (@MainActor (String, [MetricLine]) -> Void)?
     /// Wired by `ICloudUsageSyncStore`; debounced there so a concurrent provider batch produces one file.
     @ObservationIgnored var onLocalHistoryChanged: (@MainActor () -> Void)?
     @ObservationIgnored private var peerHistoryDocuments: [UsageHistoryDocument] = []
@@ -407,6 +409,10 @@ final class WidgetDataStore {
         requestSnapshotRebuild()
         if notifyHistoryChange { onLocalHistoryChanged?() }
         AppLog.info(.refresh, "\(providerID) ok (\(durationMs)ms)")
+        if let onLiveQuotaSamples, isProviderEnabled(providerID) {
+            let limitLabels = Set((registry.limitDescriptorsByProvider[providerID] ?? []).map(\.metricLabel))
+            onLiveQuotaSamples(providerID, snapshot.lines.filter { limitLabels.contains($0.label) })
+        }
         onRefreshOutcome?(providerID, .refreshed, nil, force)
         return .refreshed
     }

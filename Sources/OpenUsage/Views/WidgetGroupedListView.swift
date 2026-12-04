@@ -57,6 +57,8 @@ struct WidgetGroupedListView: View {
         )
         // Keep the provider mark and hover-revealed copy control aligned with the card's content edges.
         .padding(.horizontal, 8)
+        // Fork: no caret under the card; clicking the provider's header shows/hides its On Demand rows and links.
+        .onTapGesture { toggleExpanded(group) }
         .highPriorityGesture(providerDragGesture(for: group))
         .contextMenu {
             // Hides the whole provider section (the Customize provider list brings it back). Mirrors
@@ -104,7 +106,6 @@ struct WidgetGroupedListView: View {
     private enum DashboardMetricCardRow: Identifiable {
         case metric(ResolvedRow)
         case separator
-        case toggle
         /// #596: the provider's quick-link buttons (Status / Console / Dashboard ...), pinned at the
         /// bottom of the collapsible expanded section. They collapse with the caret — part of the
         /// expander, not always-visible chrome.
@@ -116,8 +117,6 @@ struct WidgetGroupedListView: View {
                 "metric:\(row.descriptor.id)"
             case .separator:
                 "expanded-separator"
-            case .toggle:
-                "expand-toggle"
             case .links:
                 "provider-links"
             }
@@ -160,8 +159,6 @@ struct WidgetGroupedListView: View {
                             id: expandedDividerID(for: providerID),
                             in: .named(reorderSpaceName)
                         )
-                case .toggle:
-                    expandToggle(providerID: providerID, isExpanded: isExpanded)
                 }
             }
         }
@@ -182,29 +179,24 @@ struct WidgetGroupedListView: View {
         links: [ProviderLink]
     ) -> [DashboardMetricCardRow] {
         // #596: provider quick-link buttons live INSIDE the collapsible expanded section, pinned at its
-        // bottom, so collapsing the caret hides them along with the expanded metrics — they're part of
+        // bottom, so collapsing the card hides them along with the expanded metrics — they're part of
         // the expander, not always-visible chrome. The caret shows for any provider with expanded
         // content (metrics OR links), so a links-only provider still gets a caret to reveal its buttons.
         let hasLinks = !links.isEmpty
         let hasExpandedContent = hasExpandedMetrics || hasLinks
         let always = alwaysRows.map(DashboardMetricCardRow.metric)
-        guard hasExpandedContent else { return always }
-        guard isExpanded else { return always + [.toggle] }
+        guard hasExpandedContent, isExpanded else { return always }
         return always
             + [.separator]
             + expandedRows.map(DashboardMetricCardRow.metric)
             + (hasLinks ? [.links(links)] : [])
-            + [.toggle]
     }
 
-    /// The centered caret at the bottom of a provider card that reveals or hides its On Demand metrics
-    /// and quick links. It stays below the Always Visible rows when collapsed and slides below all
-    /// expanded content when open.
-    private func expandToggle(providerID: String, isExpanded: Bool) -> some View {
-        DashboardMetricCardCaret(isExpanded: isExpanded) {
-            withAnimation(Motion.spring) {
-                _ = layout.setProviderExpanded(!isExpanded, for: providerID)
-            }
+    /// Reveals or hides a provider's On Demand metrics and quick links (header click).
+    private func toggleExpanded(_ group: ProviderGroup) {
+        guard group.hasExpandedMetrics || !group.provider.visibleLinks.isEmpty else { return }
+        withAnimation(Motion.spring) {
+            _ = layout.setProviderExpanded(!layout.isProviderExpanded(group.provider.id), for: group.provider.id)
         }
     }
 
@@ -356,7 +348,6 @@ struct WidgetGroupedListView: View {
                 rows: alwaysRows + expandedRows,
                 dividerIndex: isExpanded && hasExpandedContent ? alwaysRows.count : nil,
                 links: links,
-                showsCaret: hasExpandedContent,
                 isExpanded: isExpanded
             ),
             value: value,

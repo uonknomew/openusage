@@ -494,12 +494,12 @@ private struct PopoverSurface: View {
         Group {
             switch treatment {
             case .opaque:
-                Theme.traySurface
+                Theme.traySurface.overlay(AuroraBackdrop())
             case .translucent:
                 // Clear so what's behind the page shows through: the behind-window vibrancy backdrop —
                 // the blurred desktop for increased/drunk, and the same desktop tinted by the party
                 // gradient for party mode.
-                Color.clear
+                Color.clear.overlay(AuroraBackdrop().opacity(0.7))
             }
         }
         .allowsHitTesting(false)

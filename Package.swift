@@ -30,6 +30,7 @@ let package = Package(
             path: "Sources/OpenUsage",
             resources: [
                 .copy("Resources/ProviderIcons"),
+                .copy("Resources/Memes"),
                 .copy("Resources/pricing_supplement.json"),
                 .copy("Resources/pricing_litellm_snapshot.json"),
                 .copy("Resources/pricing_models_dev_snapshot.json")

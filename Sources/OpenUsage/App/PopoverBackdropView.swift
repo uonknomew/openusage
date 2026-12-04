@@ -18,6 +18,9 @@ final class PopoverBackdropView: NSView {
 
     private let opaqueBox = NSBox()
     private let vibrancy = NSVisualEffectView()
+    /// macOS 26 Liquid Glass for the translucent mode: lighter and clearer than the `.popover` material, so the
+    /// panel reads as glass rather than grey frost. Older systems keep the vibrancy view.
+    private var glass: NSView?
     private var currentMode: Mode = .opaque
 
     init(cornerRadius: CGFloat) {
@@ -44,7 +47,20 @@ final class PopoverBackdropView: NSView {
         // The opaque box sits above the vibrancy view so the default look fully covers it; only one is
         // ever visible at a time, so the order is just defensive.
         addSubview(vibrancy)
-        addSubview(opaqueBox, positioned: .above, relativeTo: vibrancy)
+        if #available(macOS 26.0, *) {
+            let g = NSGlassEffectView()
+            g.style = .regular
+            g.cornerRadius = cornerRadius
+            g.alphaValue = 0
+            g.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(g, positioned: .above, relativeTo: vibrancy)
+            NSLayoutConstraint.activate([
+                g.leadingAnchor.constraint(equalTo: leadingAnchor), g.trailingAnchor.constraint(equalTo: trailingAnchor),
+                g.topAnchor.constraint(equalTo: topAnchor), g.bottomAnchor.constraint(equalTo: bottomAnchor),
+            ])
+            glass = g
+        }
+        addSubview(opaqueBox, positioned: .above, relativeTo: glass ?? vibrancy)
         NSLayoutConstraint.activate([
             vibrancy.leadingAnchor.constraint(equalTo: leadingAnchor),
             vibrancy.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -68,13 +84,17 @@ final class PopoverBackdropView: NSView {
         guard mode != currentMode else { return }
         currentMode = mode
         let opaqueAlpha: CGFloat = mode == .opaque ? 1 : 0
-        let vibrancyAlpha: CGFloat = mode == .opaque ? 0 : 1
+        let clearAlpha: CGFloat = mode == .opaque ? 0 : 1
+        // With Liquid Glass available it carries the translucent look on its own; the vibrancy view stays hidden.
+        let vibrancyAlpha: CGFloat = glass == nil ? clearAlpha : 0
         if animated {
             opaqueBox.animator().alphaValue = opaqueAlpha
             vibrancy.animator().alphaValue = vibrancyAlpha
+            glass?.animator().alphaValue = clearAlpha
         } else {
             opaqueBox.alphaValue = opaqueAlpha
             vibrancy.alphaValue = vibrancyAlpha
+            glass?.alphaValue = clearAlpha
         }
     }
 

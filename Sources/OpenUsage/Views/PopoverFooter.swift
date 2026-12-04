@@ -3,6 +3,7 @@ import SwiftUI
 /// A screen's footer chrome: app identity, refresh status, dashboard actions, and copy confirmation.
 /// It uses the screen it belongs to, so during a slide each mounted page draws its own footer.
 struct PopoverFooter: View {
+    @State private var jokeSeed = Int.random(in: 0..<10_000)
     let screen: PopoverScreen
     let layout: LayoutStore
     let dataStore: WidgetDataStore
@@ -50,7 +51,7 @@ struct PopoverFooter: View {
 
     private var footerIdentity: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("OpenUsage \(AppInfo.version)")
+            Text(Jokes.pick(Jokes.footer, jokeSeed)).help("OpenUsage \(AppInfo.version)")
             if let notice = layout.pinLimitNotice {
                 Text(notice)
                     .foregroundStyle(Theme.notice)
@@ -62,6 +63,7 @@ struct PopoverFooter: View {
         .font(.caption2)
         .foregroundStyle(.secondary)
         .animation(Motion.spring, value: layout.pinLimitNotice)
+        .onAppear { jokeSeed = Int.random(in: 0..<10_000) }
     }
 
     private var nextUpdateButton: some View {

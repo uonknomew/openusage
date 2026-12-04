@@ -1,0 +1,146 @@
+import AppKit
+import Observation
+
+/// The one sound every AI session plays when it finishes or starts waiting on the user: the same for all of them,
+/// short and soft. `defaults write com.robinebers.openusage agentProgress.sound <name|none>` changes or silences it.
+enum SessionSound {
+    static let defaultName = "Tink"
+    static let none = "none"
+    /// Played softly: these are notices, not alarms.
+    static let volume: Float = 0.45
+    static let storeKey = "agentProgress.sound"
+
+    /// Your own pair in ~/Library/Sounds, one per event; kept outside the app so no game audio ships with it.
+    static let doneName = "OpenUsage Done"
+    static let needsYouName = "OpenUsage Needs You"
+
+    /// The sound to play for an event, or nil for silence. An explicit `agentProgress.sound` wins; otherwise the
+    /// done / needs-you pair from ~/Library/Sounds when present, else the system default.
+    static func resolved(for phase: AgentRequest.Phase = .done, defaults: UserDefaults = .standard) -> String? {
+        if let name = defaults.string(forKey: storeKey) { return name == none || name.isEmpty ? nil : name }
+        let own = phase == .needsYou ? needsYouName : doneName
+        return NSSound(named: NSSound.Name(own)) != nil ? own : defaultName
+    }
+}
+
+/// Plays a named sound. Behind a protocol so tests can record what would play without any audio output.
+@MainActor
+protocol SessionSoundPlaying {
+    func play(_ name: String)
+}
+
+@MainActor
+struct SystemSessionSoundPlayer: SessionSoundPlaying {
+    func play(_ name: String) {
+        // NSSound(named:) searches ~/Library/Sounds and /System/Library/Sounds. A fresh copy each time so two
+        // sessions finishing together both sound instead of the second being swallowed.
+        guard let sound = NSSound(named: NSSound.Name(name))?.copy() as? NSSound else { return }
+        sound.volume = SessionSound.volume
+        sound.play()
+    }
+}
+
+/// Turns successive snapshots of the session list into sound events: a session that has just finished or has just
+/// started waiting on the user. The first snapshot only seeds state (no burst of sounds at app launch).
+struct SessionEventTracker {
+    private var phases: [String: AgentRequest.Phase] = [:]
+    private var lastSound: [String: Date] = [:]
+    private var seeded = false
+
+    mutating func events(in requests: [AgentRequest], now: Date = Date()) -> [AgentRequest] {
+        defer { seeded = true }
+        var out: [AgentRequest] = []
+        var next: [String: AgentRequest.Phase] = [:]
+        for r in requests {
+            let key = r.id + "/" + r.promptID
+            next[key] = r.phase
+            guard seeded, r.phase != .working, phases[key] != r.phase else { continue }
+            // One sound per session at most every few seconds: the "needs you" flag can flicker between tool calls.
+            if let t = lastSound[r.id], now.timeIntervalSince(t) < 4 { continue }
+            lastSound[r.id] = now
+            out.append(r)
+        }
+        // Keep phases of keys missing from this snapshot (e.g. dismissed) so a reappearance is not a new event.
+        phases.merge(next) { _, new in new }
+        return out
+    }
+}
+
+/// Whether the user has looked at a finished session since it finished, by any route: the Claude app stamps
+/// `lastFocusedAt` whenever the session's view becomes visible; and if the Claude app is frontmost while this
+/// session is the one most recently brought into view, it is on screen right now.
+enum SessionSeenRule {
+    static func isSeen(_ r: AgentRequest, claudeIsFrontmost: Bool, onScreenDesktopID: String?) -> Bool {
+        guard r.phase == .done else { return false }
+        if let focused = r.lastFocusedAt, focused > r.updatedAt { return true }
+        return claudeIsFrontmost && onScreenDesktopID == r.desktopID
+    }
+}
+
+/// App-wide owner of the Claude Code session list: polls the hook spool once a second off the main thread,
+/// plays each session's sound on finish / needs-you, clears finished entries once the user has seen them,
+/// and publishes the list for the dashboard card and the working overlay.
+@MainActor
+@Observable
+final class AgentSessionMonitor {
+    static let shared = AgentSessionMonitor()
+    static let claudeBundleID = "com.anthropic.claudefordesktop"
+    private static let dismissedKey = "agentProgress.dismissed"
+
+    private(set) var requests: [AgentRequest] = []
+    var working: [AgentRequest] { requests.filter { $0.phase == .working } }
+    /// Working or waiting on the user (a reply or an approval): what the menu-bar overlay lists.
+    var active: [AgentRequest] { requests.filter { $0.phase != .done } }
+
+    @ObservationIgnored private var tracker = SessionEventTracker()
+    @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored var player: SessionSoundPlaying = SystemSessionSoundPlayer()
+    /// Called for the session that just finished or started waiting on the user (the task panel shows itself).
+    @ObservationIgnored var onEvent: ((AgentRequest) -> Void)?
+
+    static var dismissed: Set<String> {
+        Set((UserDefaults.standard.string(forKey: dismissedKey) ?? "").split(separator: "\n").map(String.init))
+    }
+
+    static func dismiss(_ request: AgentRequest) {
+        let kept = dismissed.union([request.id + "/" + request.promptID]).sorted().suffix(60)
+        UserDefaults.standard.set(kept.joined(separator: "\n"), forKey: dismissedKey)
+    }
+
+    func start() {
+        guard task == nil else { return }
+        task = Task { [weak self] in
+            while !Task.isCancelled {
+                let dismissed = Self.dismissed
+                let snapshot = await Task.detached(priority: .utility) {
+                    (AgentProgressReader.current(dismissed: dismissed) + CodexProgressReader.current(dismissed: dismissed),
+                     DesktopSessionDirectory.mostRecentlyFocused()?.desktopID)
+                }.value
+                self?.apply(snapshot.0, onScreen: snapshot.1)
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
+    /// Removes a finished request at once (the user opened it from OpenUsage) and remembers that.
+    func dismissNow(_ request: AgentRequest) {
+        Self.dismiss(request)
+        requests.removeAll { $0.id == request.id && $0.promptID == request.promptID }
+    }
+
+    func apply(_ fresh: [AgentRequest], onScreen: String?,
+               claudeIsFrontmost: Bool = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == AgentSessionMonitor.claudeBundleID) {
+        let events = tracker.events(in: fresh)
+        // One sound however many sessions changed in this poll, then the panel shows which.
+        let lead = events.first(where: { $0.phase == .needsYou }) ?? events.first
+        if let lead, let name = SessionSound.resolved(for: lead.phase) { player.play(name) }
+        if let first = events.first(where: { $0.phase == .needsYou }) ?? events.first { onEvent?(first) }
+        var visible = fresh
+        for r in fresh where SessionSeenRule.isSeen(r, claudeIsFrontmost: claudeIsFrontmost, onScreenDesktopID: onScreen) {
+            Self.dismiss(r)
+            visible.removeAll { $0.id == r.id && $0.promptID == r.promptID }
+            AppLog.info(.notifications, "Cleared finished session \(r.desktopID): seen in the Claude app")
+        }
+        if visible != requests { requests = visible }
+    }
+}

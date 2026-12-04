@@ -1,0 +1,117 @@
+import Foundation
+
+/// Codex turns, read from the hook spool Codex Pacer's Codex plugin writes (`~/.codex/pacer/hooks/events.jsonl`).
+/// That spool only says when a turn starts and stops, so a Codex row is "Working" or "Done": no stage words, no
+/// percentage. Approval requests are not shown as "needs you" because the spool never says when one was answered.
+enum CodexProgressReader {
+    static let prefix = "codex:"
+    static let appBundleID = "com.openai.codex"
+    nonisolated(unsafe) static var file = URL(fileURLWithPath: NSHomeDirectory() + "/.codex/pacer/hooks/events.jsonl")
+
+    struct Thread { var turn = ""; var start = 0.0; var last = 0.0; var done = true; var agents = 0
+                    var ended = false; var transcript: String? }
+    /// Which program started a thread (`codex_exec` for headless one-shot runs), read once from its session file.
+    nonisolated(unsafe) private static var originators: [String: String] = [:]
+    nonisolated(unsafe) private static var parsed: (size: UInt64, modified: Date, threads: [String: Thread])?
+    private static let lock = NSLock()
+
+    static func current(now: Date = Date(), dismissed: Set<String> = []) -> [AgentRequest] {
+        requests(from: lock.withLock { readThreads() }, now: now, dismissed: dismissed)
+    }
+
+    private static func readThreads() -> [String: Thread] {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: file.path)
+        let size = (attrs?[.size] as? NSNumber)?.uint64Value ?? 0
+        let modified = (attrs?[.modificationDate] as? Date) ?? .distantPast
+        if let parsed, parsed.size == size, parsed.modified == modified { return parsed.threads }
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return [:] }
+        defer { try? handle.close() }
+        let window: UInt64 = 256 * 1024
+        try? handle.seek(toOffset: size > window ? size - window : 0)
+        guard let data = try? handle.readToEnd() else { return [:] }
+        let threads = threads(from: data.split(separator: UInt8(ascii: "\n")).map { Data($0) })
+        parsed = (size, modified, threads)
+        return threads
+    }
+
+    static func threads(from lines: [Data]) -> [String: Thread] {
+        var threads: [String: Thread] = [:]
+        for line in lines {
+            guard let row = try? JSONSerialization.jsonObject(with: line) as? [String: Any], let id = row["thread"] as? String,
+                  let at = row["at"] as? Double, let event = row["event"] as? String else { continue }
+            var t = threads[id] ?? Thread()
+            if let path = row["transcript"] as? String, !path.isEmpty { t.transcript = path }
+            let ownTurn = row["agent"] is NSNull || row["agent"] == nil
+            switch event {
+            case "UserPromptSubmit" where ownTurn:
+                t.turn = (row["turn"] as? String) ?? "\(at)"; t.start = at; t.done = false; t.agents = 0
+            case "Stop" where ownTurn, "Interrupt" where ownTurn:
+                t.done = true; t.agents = 0
+            case "SessionEnd":
+                t.done = true; t.agents = 0; t.ended = true
+            case "SubagentStart": t.agents += 1
+            case "SubagentStop": t.agents = max(0, t.agents - 1)
+            default: break
+            }
+            t.last = at
+            threads[id] = t
+        }
+        return threads
+    }
+
+    static func requests(from threads: [String: Thread], now: Date, dismissed: Set<String>) -> [AgentRequest] {
+        var out: [AgentRequest] = []
+        for (id, t) in threads where !t.turn.isEmpty {
+            // Headless `codex exec` runs (other tools generating an image or a summary) are not tasks of yours:
+            // skip them by their session file, and skip any run that opened and closed within a few seconds.
+            if isHeadless(id, t) { continue }
+            let age = now.timeIntervalSince1970 - t.last
+            // A finished turn stays half an hour (nothing tells us it was looked at); a silent "working" one is abandoned after 3 h.
+            if t.done { if age > 30 * 60 || dismissed.contains(id + "/" + t.turn) { continue } } else if age > 3 * 3600 { continue }
+            let subtasks = t.done ? [] : (0..<t.agents).map { _ in AgentSubtask(kind: .subagent, title: "Subagent") }
+            out.append(AgentRequest(id: id, desktopID: prefix + id, promptID: t.turn, title: projectName(id, t).map { "Codex · " + $0 } ?? "Codex", project: projectName(id, t) ?? "", percent: t.done ? 100 : nil,
+                                    phase: t.done ? .done : .working, updatedAt: Date(timeIntervalSince1970: t.last),
+                                    startedAt: Date(timeIntervalSince1970: t.start), remaining: nil,
+                                    detail: t.done ? "Done" : "Working", subtasks: subtasks))
+        }
+        return out
+    }
+
+    /// The folder the thread works in (from its session file), so a Codex row has a name: "Codex · cry-of-fear-native".
+    nonisolated(unsafe) private static var projects: [String: String] = [:]
+    static func projectName(_ id: String, _ t: Thread) -> String? {
+        if let hit = lock.withLock({ projects[id] }) { return hit.isEmpty ? nil : hit }
+        var name = ""
+        if let path = t.transcript, let h = FileHandle(forReadingAtPath: path) {
+            let head = (try? h.read(upToCount: 64 * 1024)) ?? Data()
+            try? h.close()
+            if let line = head.split(separator: UInt8(ascii: "\n")).first,
+               let row = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+               let cwd = (row["payload"] as? [String: Any])?["cwd"] as? String {
+                name = URL(fileURLWithPath: cwd).lastPathComponent
+            }
+        }
+        lock.withLock { projects[id] = name }
+        return name.isEmpty ? nil : name
+    }
+
+    static func isHeadless(_ id: String, _ t: Thread) -> Bool {
+        if t.ended && t.last - t.start < 8 { return true }
+        guard let path = t.transcript else { return false }
+        let origin = lock.withLock { originators[id] } ?? {
+            var found = ""
+            if let h = FileHandle(forReadingAtPath: path) {
+                let head = (try? h.read(upToCount: 64 * 1024)) ?? Data()
+                try? h.close()
+                if let line = head.split(separator: UInt8(ascii: "\n")).first,
+                   let row = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+                   let payload = row["payload"] as? [String: Any] {
+                    found = (payload["originator"] as? String) ?? (payload["source"] as? String) ?? ""
+                }
+            }
+            lock.withLock { originators[id] = found }
+            return found
+        }()
+        return origin == "codex_exec" || origin == "exec"
+    }
+}

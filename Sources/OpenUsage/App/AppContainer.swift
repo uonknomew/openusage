@@ -95,6 +95,10 @@ final class AppContainer {
             notificationSettings: { notificationSettings },
             providerIdentityKeys: accountAssembly.identityKeysByCard
         )
+        let quotaExhaustionAlert = QuotaExhaustionAlert()
+        dataStore.onLiveQuotaSamples = { providerID, lines in
+            quotaExhaustionAlert.record(providerID: providerID, lines: lines)
+        }
         let iCloudSync = ICloudUsageSyncStore(dataStore: dataStore)
         // Re-enabling a provider should fetch it promptly, so clear any leftover failure backoff before
         // the enablement wake refreshes. `weak` breaks the cycle (dataStore already captures enablement).

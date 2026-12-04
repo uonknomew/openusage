@@ -1,6 +1,14 @@
 import AppKit
 
 /// Owns the local and global mouse monitors that dismiss the menu-bar panel.
+/// While something the panel opened is on screen (a share picker, a context menu), clicks in it must not close the panel.
+@MainActor
+enum PanelDismissalHold {
+    static var count = 0
+    static func hold() { count += 1 }
+    static func release() { count = max(0, count - 1) }
+}
+
 @MainActor
 final class PanelOutsideClickMonitor {
     private let panel: MenuBarPanel
@@ -66,6 +74,7 @@ final class PanelOutsideClickMonitor {
         screenPoint: NSPoint
     ) {
         let isInsidePanel = panel.frame.contains(screenPoint)
+        if PanelDismissalHold.count > 0 { return }
         let hasWindowContext = windowID != nil && windowTypeName != nil
         let buttonWindowID = statusItem.button?.window.map(ObjectIdentifier.init)
         let context = PanelOutsideClickContext(

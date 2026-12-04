@@ -11,6 +11,7 @@ import SwiftUI
 ///   descriptive line ("1,503 left") and an optional secondary line ("on-device estimate").
 /// Rows size to their own content (variable height). Same `WidgetData` the menu bar uses — only layout differs.
 struct WidgetRowView: View {
+    @Environment(\.popoverIsVisible) private var popoverShown
     let data: WidgetData
     /// Flips the global relative/absolute reset display. Supplied where the row has the data store
     /// (the dashboard list); `nil` in static contexts like the drag-reorder preview, where the reset
@@ -459,8 +460,16 @@ struct WidgetRowView: View {
                 // on glass and adapts to Increase Contrast / Reduce Transparency.
                 Capsule().fill(.quaternary)
                 Capsule()
-                    .fill(partyMode ? PartyMode.meterFill : severityColor(state.severity))
+                    .fill(partyMode ? PartyMode.meterFill : state.severity.map(Self.glowFill) ?? AnyShapeStyle(Color.secondary))
+                    // Gloss along the top half and one pass of light when the popover opens.
+                    .overlay(Capsule().fill(LinearGradient(colors: [.white.opacity(0.34), .clear], startPoint: .top, endPoint: .center)))
+                    .overlay(Sheen(active: popoverShown, delay: 0.35, strength: 0.55).clipShape(Capsule()))
+                    // While this provider's AI tasks run, energy streams along the fill and its tip pulses.
+                    .overlay(PowerFlow(active: drawingPower && popoverShown && !reduceAnimations).clipShape(Capsule()))
                     .frame(width: fillWidth(track: proxy.size.width))
+                    .shadow(color: state.severity.map { Theme.meterColor($0).opacity(0.65) } ?? .clear, radius: 4)
+                    .modifier(PowerGlow(active: drawingPower && popoverShown && !reduceAnimations,
+                                        color: state.severity.map(Theme.meterColor) ?? .secondary))
             }
             .overlay(alignment: .leading) {
                 if let tick {
@@ -475,6 +484,26 @@ struct WidgetRowView: View {
         .animation(Motion.spring, value: data.fraction)
         .accessibilityHidden(true)
         .hoverTooltip(state.tooltip)
+    }
+
+    /// The bar's state colour running into a brighter tip, so the fill reads as lit instead of flat.
+    private static func glowFill(_ severity: WidgetData.MeterSeverity) -> AnyShapeStyle {
+        let base = Theme.meterColor(severity)
+        let tip: Color = switch severity {
+        case .normal: Color(red: 0.45, green: 0.85, blue: 1.0)
+        case .warning: Color(red: 1.0, green: 0.62, blue: 0.2)
+        case .critical: Color(red: 1.0, green: 0.42, blue: 0.62)
+        }
+        return AnyShapeStyle(LinearGradient(colors: [base, tip], startPoint: .leading, endPoint: .trailing))
+    }
+
+    /// Whether an AI task of this row's provider (Claude or Codex) is running right now, so the bar is "drawing power".
+    private var drawingPower: Bool {
+        let t = data.title.lowercased()
+        let working = AgentSessionMonitor.shared.working
+        if t.hasPrefix("claude") { return working.contains { !$0.desktopID.hasPrefix(CodexProgressReader.prefix) } }
+        if t.hasPrefix("codex") { return working.contains { $0.desktopID.hasPrefix(CodexProgressReader.prefix) } }
+        return false
     }
 
     private static let paceTickWidth: CGFloat = 2

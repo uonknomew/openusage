@@ -108,6 +108,23 @@ actor ModelPricingStore {
     /// still on disk, and the feed is only re-read once an hour — so a cache-always-wins rule hides
     /// freshly shipped rates for that hour, and forever for anyone who can't reach the feed.
     private func loadSupplement() -> PricingSupplement {
+        correctingForkPrices(loadUpstreamSupplement())
+    }
+
+    /// Fork fix (2026-12-02): the upstream feed bills Sonnet 5.5 cache reads at $0.20/M; Anthropic's
+    /// pricing page says $0.10 (0.05x input). Applied after the feed so a refresh can't undo it.
+    private func correctingForkPrices(_ supplement: PricingSupplement) -> PricingSupplement {
+        guard var rates = supplement.pricing["claude-sonnet-5-5"] else { return supplement }
+        rates.cacheReadPerMillion = 0.1
+        var pricing = supplement.pricing
+        pricing["claude-sonnet-5-5"] = rates
+        return PricingSupplement(
+            pricing: pricing, fastMultipliers: supplement.fastMultipliers, aliasRules: supplement.aliasRules,
+            updatedAt: supplement.updatedAt, fallbackModels: supplement.fallbackModels
+        )
+    }
+
+    private func loadUpstreamSupplement() -> PricingSupplement {
         let cached = decodedCachedSupplement()
         let bundled = decodedBundledSupplement()
         switch (cached, bundled) {

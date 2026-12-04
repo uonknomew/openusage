@@ -45,6 +45,8 @@ final class StatusItemController: NSObject {
     private let backdrop = PopoverBackdropView(cornerRadius: StatusItemController.cornerRadius)
     /// Token for the appearance-change observer; held to follow the documented removal pattern.
     private var appearanceObserver: NSObjectProtocol?
+    /// The one notifier for AI work: the task panel that hangs from the menu-bar item (hover, or by itself on a finish).
+    private var taskPanel: WorkingOverlayController?
     /// Corner radius of the panel surface; tuned to read like a system menu-bar popover.
     private static let cornerRadius: CGFloat = 13
 
@@ -76,6 +78,9 @@ final class StatusItemController: NSObject {
         // The host view fills the panel. SwiftUI measures each screen and drives the panel height;
         // content scrolls only when that height reaches the available-screen limit.
         self.hostingController = hosting
+        WastedSubscriptionSnapshot.scheduleIfRequested(container: container)
+        ResetNowSnapshot.scheduleIfRequested(container: container)
+        AgentProgressSnapshot.scheduleIfRequested()
 
         let panel = MenuBarPanel(
             contentRect: NSRect(
@@ -124,7 +129,65 @@ final class StatusItemController: NSObject {
 
         heightController.installBridge()
 
+        AgentSessionMonitor.shared.start()
+        observeRunningCount()
+        let overlay = WorkingOverlayController(
+            anchor: { [weak self] in
+                guard let button = self?.statusItem.button, let window = button.window, let screen = window.screen else { return nil }
+                return (window.convertToScreen(button.convert(button.bounds, to: nil)), screen)
+            },
+            isSuppressed: { [weak self] in self?.panel.isVisible ?? false }
+        )
+        overlay.openDashboard = { [weak self] in self?.showPopover() }
+        // No hover-to-open: the user does not want the panel appearing when the cursor passes the menu-bar item.
+        // It shows itself only when a session finishes or needs them; a click on the item opens the dashboard.
+        taskPanel = overlay
+        TaskPanelSnapshot.scheduleIfRequested(overlay)
+        // Self-check: `OPENUSAGE_SNAPSHOT_POPOVER=1` shows the real dashboard 8 s after launch for 8 s, without taking
+        // the keyboard, and writes its screen rectangle so it can be captured from outside.
+        if ProcessInfo.processInfo.environment["OPENUSAGE_SNAPSHOT_POPOVER"] != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+                guard let self else { return }
+                // The first open after launch builds the view tree (no motion); what the user sees every time after
+                // that is a reopen, so that is the one to capture.
+                self.showPanel(takeKeyboard: false)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    MainActor.assumeIsolated {
+                        let f = self.panel.frame
+                        let top = (NSScreen.screens.first?.frame.maxY ?? 0) - f.maxY
+                        try? "\(Int(f.minX)),\(Int(top)),\(Int(f.width)),\(Int(f.height))\n"
+                            .write(toFile: NSTemporaryDirectory() + "openusage-popover-window.txt", atomically: true, encoding: .utf8)
+                        self.hidePanel()
+                    }
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { MainActor.assumeIsolated { self.snapshotWalk() } }
+            }
+        }
+
         AppLog.info(.statusItem, "Status item ready (button: \(self.statusItem.button != nil), shortcut: \(KeyboardShortcuts.getShortcut(for: .togglePopover)?.description ?? "none"))")
+    }
+
+    private func snapshotWalk() {
+        do {
+            do {
+                self.showPanel(takeKeyboard: false)
+                try? "reopened\n".write(toFile: NSTemporaryDirectory() + "openusage-popover-reopened.txt", atomically: true, encoding: .utf8)
+                // Then walks through light mode and the Settings / Customize screens (the panel's own appearance only;
+                // the saved appearance setting is not touched), and closes.
+                func at(_ t: Double, _ work: @escaping @MainActor () -> Void) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated(work) }
+                }
+                at(4) { self.panel.appearance = NSAppearance(named: .aqua) }
+                at(7) { self.container.layout.screen = .settings }
+                at(10) { self.panel.appearance = NSAppearance(named: .darkAqua) }
+                at(13) { self.container.layout.screen = .customize }
+                at(16) {
+                    self.container.layout.screen = .dashboard
+                    self.panel.appearance = AppearanceSetting.current.nsAppearance
+                    self.hidePanel()
+                }
+            }
+        }
     }
 
     // MARK: - Panel configuration
@@ -301,7 +364,7 @@ final class StatusItemController: NSObject {
         showPanel()
     }
 
-    private func showPanel() {
+    private func showPanel(takeKeyboard: Bool = true) {
         guard let button = statusItem.button, let buttonWindow = button.window else {
             AppLog.error(.statusItem, "Cannot show panel: status item has no button")
             return
@@ -321,14 +384,35 @@ final class StatusItemController: NSObject {
 
         // `canBecomeKey` + `.nonactivatingPanel` makes this key without activating the app — no
         // activation race, so the dashboard receives keys on the first try.
-        panel.makeKeyAndOrderFront(nil)
+        if takeKeyboard { panel.makeKeyAndOrderFront(nil) } else { panel.orderFrontRegardless() }
         // Becoming key, AppKit auto-focuses the first control in the key-view loop (the first row's
         // Used/Left toggle) when system Keyboard Navigation is on — so the popover would open with a
         // stray focus ring nobody asked for. Drop it; keyboard nav still works (it rides a local key
         // monitor, not first responder), and Tab from here focuses the first control as expected.
         clearStrayFocus()
         button.highlight(true)
-        outsideClickMonitor.start()
+        if takeKeyboard { outsideClickMonitor.start() }
+        taskPanel?.refresh()
+    }
+
+    /// How many AI tasks are running right now, shown next to the menu-bar icon (nothing when none is).
+    private func observeRunningCount() {
+        let count = withObservationTracking { AgentSessionMonitor.shared.working.count } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.observeRunningCount() }
+        }
+        guard let button = statusItem.button else { return }
+        if count == 0 {
+            if button.attributedTitle.length > 0 { button.attributedTitle = NSAttributedString(string: ""); button.imagePosition = .imageOnly }
+            return
+        }
+        let ring = NSAttributedString(string: " ◔", attributes: [
+            .font: NSFont.systemFont(ofSize: 17, weight: .bold), .foregroundColor: NSColor.systemOrange, .baselineOffset: 0])
+        let number = NSAttributedString(string: " \(count)", attributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)])
+        let title = NSMutableAttributedString(attributedString: ring); title.append(number)
+        button.attributedTitle = title
+        button.imagePosition = .imageLeft
+        button.toolTip = count == 1 ? "1 task running" : "\(count) tasks running"
     }
 
     private func hidePanel() {
@@ -353,6 +437,7 @@ final class StatusItemController: NSObject {
         outsideClickMonitor.stop()
         statusItem.button?.highlight(false)
         heightController.finishClosing()
+        taskPanel?.refresh()
     }
 
     /// Drops keyboard focus inside the panel so a clicked plain-styled control (a metric row's

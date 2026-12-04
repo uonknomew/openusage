@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Shared motion vocabulary so every transition feels consistent and "Apple-native".
 enum Motion {
-    static let spring = Animation.spring(response: 0.42, dampingFraction: 0.80)
+    static let spring = Animation.spring(response: 0.42, dampingFraction: 1.0)   // critically damped: quick start, soft settle, no overshoot
     static let modeSwitch = Animation.easeInOut(duration: 0.18)
 
     /// The single transaction policy behind Reduce Animations. `disablesAnimations` prevents inner

@@ -19,7 +19,7 @@ struct DashboardContentView: View {
     var body: some View {
         PopoverScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                if !container.onboarding.isNewVersionNoticeDismissed {
+                if false, !container.onboarding.isNewVersionNoticeDismissed {
                     NewVersionNoticeCard()
                         .padding(.bottom, density.sectionSpacing)
                         .transition(.scale(scale: 0.95).combined(with: .opacity))
@@ -58,6 +58,7 @@ struct DashboardContentView: View {
         if showTotalSpend, layout.hasSpendCapableProvider {
             TotalSpendCard()
                 .padding(.bottom, density.sectionSpacing)
+                .riseIn(0)
         }
         if layout.displayGroups.isEmpty {
             EmptyDashboardView {
@@ -68,6 +69,12 @@ struct DashboardContentView: View {
                 reorderSpaceName: reorderSpaceName,
                 reorderLift: $reorderLift
             )
+            .riseIn(1)
+        }
+        ResetNowCard(container: container).riseIn(2)
+        AgentProgressCard().riseIn(3)
+        if layout.hasSpendCapableProvider {
+            WastedSubscriptionCard().riseIn(4)
         }
     }
 }

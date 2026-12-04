@@ -8,7 +8,6 @@ struct ReorderLift {
             rows: [WidgetData],
             dividerIndex: Int?,
             links: [ProviderLink],
-            showsCaret: Bool,
             isExpanded: Bool
         )
         case dashboardMetric(data: WidgetData)
@@ -69,14 +68,13 @@ struct ReorderLiftPreview: View {
     @ViewBuilder
     private var preview: some View {
         switch lift.payload {
-        case .dashboardProvider(let provider, let plan, let rows, let dividerIndex, let links, let showsCaret, let isExpanded):
+        case .dashboardProvider(let provider, let plan, let rows, let dividerIndex, let links, let isExpanded):
             dashboardProviderPreview(
                 provider: provider,
                 plan: plan,
                 rows: rows,
                 dividerIndex: dividerIndex,
                 links: links,
-                showsCaret: showsCaret,
                 isExpanded: isExpanded
             )
         case .dashboardMetric(let data):
@@ -94,7 +92,6 @@ struct ReorderLiftPreview: View {
         rows: [WidgetData],
         dividerIndex: Int?,
         links: [ProviderLink],
-        showsCaret: Bool,
         isExpanded: Bool
     ) -> some View {
         // Same anatomy as the live dashboard section (`WidgetGroupedListView.section` + `container`):
@@ -115,9 +112,6 @@ struct ReorderLiftPreview: View {
                 }
                 if isExpanded, !links.isEmpty {
                     ProviderLinksView(links: links)
-                }
-                if showsCaret {
-                    DashboardMetricCardCaret(isExpanded: isExpanded, action: {})
                 }
             }
         }

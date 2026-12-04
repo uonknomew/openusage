@@ -1,3 +1,23 @@
+# OpenUsage, uonknomews edition
+
+A fork of [robinebers/openusage](https://github.com/robinebers/openusage) that also watches your running Claude Code and Codex sessions, not just your limits.
+
+## What's different from the original
+
+- **Live session list.** Every Claude Code and Codex task you have going, split into a Claude section and a Codex section, each in its own colour. Each row says what the task is doing right now: thinking, writing, running a command, editing files, subagents, background work.
+- **"Waiting for your reply" is not "done".** A session that ended by asking you something shows amber, not green.
+- **Usage-limit stops.** Sessions cut off by a usage limit show "Usage limit · resets 3am" instead of looking finished, and a **Wake all** button sends them `continue` once the limit has reset (needs Accessibility permission).
+- **Auto-clear.** A finished task disappears once you've opened it in the Claude app, by any route.
+- **Running count in the menu bar.** A small counter next to the icon shows how many tasks are running.
+- **Bars that look busy when they are.** The Claude and Codex limit bars stream light and pulse while a task of theirs is running.
+- **Session sounds.** One sound when a task finishes, another when it needs you. Drop your own `OpenUsage Done` and `OpenUsage Needs You` files into `~/Library/Sounds` to replace the defaults.
+- **What your subscription saved you.** Hover the card under the stats to see what the last 30 days would have cost at API prices, in any currency (suggested from your Mac's region). Optional live memes (off by default, edgy). Right-click a meme to copy, share or save it to Photos.
+- **Codex noise filtered.** One-shot `codex exec` runs started by other tools don't clutter the list.
+
+Build it from source with `script/build_and_run.sh`. Everything below is the original README.
+
+---
+
 # OpenUsage
 
 Track your AI coding subscriptions from the macOS menu bar — native Swift edition.

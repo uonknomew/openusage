@@ -55,8 +55,11 @@ final class ClaudeProvider: ProviderRuntime {
         /// `nil` when the lookup failed or the profile carried no organization; the stored plan is shown.
         var plan: String?
         var organizationUUID: String?
+        var fetchedAt: Date
     }
     private var livePlan: LivePlan?
+    /// Fork fix: an upgrade (Pro -> Max) doesn't rotate the token, so re-ask the profile after this long.
+    private static let livePlanLifetime: TimeInterval = 15 * 60
 
     init(
         provider: Provider = ClaudeProvider.makeProvider(),
@@ -520,7 +523,8 @@ final class ClaudeProvider: ProviderRuntime {
 
     /// Live plan for the given login, fetching the profile at most once per access token.
     private func resolveLivePlan(credentials: ClaudeOAuth) async -> String? {
-        if let cached = livePlan(for: credentials) {
+        let cached = livePlan(for: credentials)
+        if let cached, now().timeIntervalSince(cached.fetchedAt) < Self.livePlanLifetime {
             return cached.plan
         }
         let profile: ClaudeAccountProfile
@@ -533,8 +537,11 @@ final class ClaudeProvider: ProviderRuntime {
             // A cancelled refresh is not a verdict on the endpoint; let the next refresh try again.
             guard !Task.isCancelled else { return nil }
             AppLog.warn(LogTag.plugin("claude"), "live plan lookup failed; showing the stored plan until the token rotates: \(error.localizedDescription)")
-            livePlan = LivePlan(accessTokenFingerprint: Self.accessTokenFingerprint(credentials), plan: nil)
-            return nil
+            livePlan = LivePlan(
+                accessTokenFingerprint: Self.accessTokenFingerprint(credentials), plan: cached?.plan,
+                organizationUUID: cached?.organizationUUID, fetchedAt: now()
+            )
+            return cached?.plan
         }
         return rememberLivePlan(from: profile, credentials: credentials)
     }
@@ -542,12 +549,13 @@ final class ClaudeProvider: ProviderRuntime {
     @discardableResult
     private func rememberLivePlan(from profile: ClaudeAccountProfile, credentials: ClaudeOAuth) -> String? {
         let plan = ClaudeUsageMapper.formatLivePlan(profile: profile, credentials: credentials)
+        AppLog.info(LogTag.plugin("claude"), "live plan: \(plan ?? "none") (stored: \(credentials.subscriptionType ?? "none"))")
         if plan == nil {
             AppLog.info(LogTag.plugin("claude"), "live profile carries no organization plan; showing the stored plan")
         }
         livePlan = LivePlan(
             accessTokenFingerprint: Self.accessTokenFingerprint(credentials), plan: plan,
-            organizationUUID: profile.organization?.uuid
+            organizationUUID: profile.organization?.uuid, fetchedAt: now()
         )
         return plan
     }

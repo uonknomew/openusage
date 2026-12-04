@@ -21,17 +21,29 @@ struct PopoverScrollView<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        ScrollView(.vertical) {
-            content
-                .invisibleOverlayScroller()
-                .background(
-                    GeometryReader { proxy in
-                        Color.clear.preference(key: ScrollContentHeightKey.self, value: proxy.size.height)
-                    }
-                )
+        ScrollViewReader { reader in
+            ScrollView(.vertical) {
+                content
+                    .invisibleOverlayScroller()
+                    .background(
+                        GeometryReader { proxy in
+                            Color.clear.preference(key: ScrollContentHeightKey.self, value: proxy.size.height)
+                        }
+                    )
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            // A card that just unfolded (the wasted-money meme) asks to be brought fully into view.
+            .onReceive(NotificationCenter.default.publisher(for: .popoverScrollIntoView)) { note in
+                guard let id = note.object as? String else { return }
+                withAnimation(.timingCurve(0.16, 0, 0, 1, duration: 0.45)) { reader.scrollTo(id, anchor: .bottom) }
+            }
         }
-        .scrollBounceBehavior(.basedOnSize)
     }
+}
+
+extension Notification.Name {
+    /// Post with a view id as the object to scroll that view fully into view.
+    static let popoverScrollIntoView = Notification.Name("OpenUsage.popoverScrollIntoView")
 }
 
 /// The intrinsic height of a popover screen's scroll content, published by `PopoverScrollView` and

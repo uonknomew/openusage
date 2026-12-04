@@ -18,6 +18,8 @@ struct SettingsScreen: View {
     @State private var launchAtLogin = LaunchAtLoginSetting()
     @State private var commandLineTool = CommandLineToolInstaller()
     @AppStorage(TotalSpendSetting.key) private var showTotalSpend = true
+    @AppStorage(MemeFeed.enabledKey) private var liveMemes = false
+    @AppStorage(Money.key) private var currency = Money.defaultCode
     @AppStorage(AppearanceSetting.key) private var appearance = AppearanceSetting.system
     @AppStorage(TimeFormatSetting.key) private var timeFormat = TimeFormatSetting.auto
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
@@ -97,6 +99,21 @@ struct SettingsScreen: View {
             // provider must exist, so this toggle can't conjure it up alone.
             row("Show Total Spend") {
                 Toggle("", isOn: $showTotalSpend)
+                    .settingsSwitchStyle()
+            }
+            // Live memes on the wasted-money card, pulled from Reddit. Off by default: edgy content.
+            // The wasted-money card's currency, converted at the Czech National Bank's daily fixing.
+            row("Currency") {
+                Picker("", selection: $currency) {
+                    ForEach(Money.choices, id: \.self) { code in
+                        Text(code == Money.defaultCode ? "\(code) (your region)" : code).tag(code)
+                    }
+                }
+                .labelsHidden()
+                .fixedSize()
+            }
+            row("Live Memes (edgy)") {
+                Toggle("", isOn: $liveMemes)
                     .settingsSwitchStyle()
             }
             row("Launch at Login") {

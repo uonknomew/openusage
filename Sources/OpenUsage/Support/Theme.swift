@@ -22,7 +22,7 @@ enum Theme {
         AnyShapeStyle(meterColor(severity))
     }
 
-    private static func meterColor(_ severity: WidgetData.MeterSeverity) -> Color {
+    static func meterColor(_ severity: WidgetData.MeterSeverity) -> Color {
         switch severity {
         case .normal: return Color(nsColor: .systemBlue)
         case .warning: return Color(nsColor: .systemYellow)
@@ -109,9 +109,19 @@ private struct CardSurfaceModifier: ViewModifier {
         content.background {
             switch treatment {
             case .opaque:
+                // Worklog's glass card: the page's colour glow shows through a little, a soft light falls from the
+                // top, and a hairline catches it along the upper edge.
                 Theme.cardShape
-                    .fill(Theme.traySurface)
+                    .fill(Theme.traySurface.opacity(0.66))
                     .overlay { Theme.cardShape.fill(Theme.cardFill) }
+                    .overlay {
+                        Theme.cardShape.fill(LinearGradient(colors: [Color.primary.opacity(0.055), .clear],
+                                                            startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.55)))
+                    }
+                    .overlay {
+                        Theme.cardShape.strokeBorder(LinearGradient(colors: [Color.primary.opacity(0.20), Color.primary.opacity(0.035)],
+                                                                    startPoint: .top, endPoint: .bottom), lineWidth: 0.7)
+                    }
             case .translucent:
                 // The AppKit backdrop already applies the system blur. A stable translucent surface here
                 // keeps text legible without stacking another live material pass under every card.
@@ -119,6 +129,120 @@ private struct CardSurfaceModifier: ViewModifier {
                     .fill(Theme.traySurface.opacity(0.55))
                     .overlay { Theme.cardShape.fill(Theme.cardFill) }
             }
+        }
+    }
+}
+
+/// The still colour glows behind the dashboard's glass cards (Worklog's aurora). Drawn once: no animation, no cost.
+struct AuroraBackdrop: View {
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let strength = scheme == .dark ? 1.0 : 0.55
+        GeometryReader { g in
+            ZStack {
+                Circle().fill(Color(red: 1.0, green: 0.52, blue: 0.18)).frame(width: 300, height: 300).blur(radius: 90)
+                    .opacity(0.30 * strength).position(x: 30, y: 60)
+                Circle().fill(Color(red: 0.92, green: 0.25, blue: 0.35)).frame(width: 260, height: 260).blur(radius: 90)
+                    .opacity(0.20 * strength).position(x: g.size.width - 20, y: g.size.height * 0.42)
+                Circle().fill(Color(red: 0.55, green: 0.33, blue: 0.95)).frame(width: 320, height: 320).blur(radius: 100)
+                    .opacity(0.26 * strength).position(x: g.size.width * 0.35, y: g.size.height - 30)
+            }
+        }
+        .drawingGroup()
+        .allowsHitTesting(false)
+    }
+}
+
+/// One pass of light across a surface, played once each time `active` turns on (Worklog's achievement shine). Not a loop.
+struct Sheen: View {
+    let active: Bool
+    var delay: Double = 0.3
+    var strength: Double = 0.30
+    @State private var x: CGFloat = 2
+
+    var body: some View {
+        GeometryReader { g in
+            LinearGradient(colors: [.clear, .white.opacity(strength), .clear], startPoint: .leading, endPoint: .trailing)
+                .frame(width: max(40, g.size.width * 0.4), height: max(30, g.size.height * 3))
+                .rotationEffect(.degrees(20))
+                .offset(x: x * g.size.width, y: -g.size.height)
+        }
+        .allowsHitTesting(false)
+        .onChange(of: active, initial: true) { _, on in
+            guard on else { return }
+            x = -0.6
+            withAnimation(.timingCurve(0.2, 0.7, 0.2, 1, duration: 1.1).delay(delay)) { x = 1.25 }
+        }
+    }
+}
+
+/// A dashboard card rises into place when the popover opens, one after another: quick start, soft settle, no bounce.
+private struct RiseIn: ViewModifier {
+    let index: Int
+    @Environment(\.popoverIsVisible) private var shown
+    @State private var up = false
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(up ? 1 : 0)
+            .offset(y: up ? 0 : 10)
+            .onChange(of: shown, initial: true) { _, on in
+                if on {
+                    withAnimation(.timingCurve(0.2, 0.8, 0.2, 1, duration: 0.36).delay(0.03 + Double(index) * 0.045)) { up = true }
+                } else {
+                    up = false
+                }
+            }
+    }
+}
+
+extension View {
+    func riseIn(_ index: Int) -> some View { modifier(RiseIn(index: index)) }
+}
+
+
+/// Energy pulses streaming along a usage bar while AI tasks are drawing on that limit: three soft bright streaks
+/// travel left to right on a loop, each easing out as it reaches the tip.
+struct PowerFlow: View {
+    let active: Bool
+    var body: some View {
+        if active {
+            TimelineView(.animation(minimumInterval: 1.0 / 60)) { ctx in
+                Canvas { g, size in
+                    let t = ctx.date.timeIntervalSinceReferenceDate
+                    let period = 1.6
+                    for i in 0..<3 {
+                        var phase = (t / period + Double(i) / 3).truncatingRemainder(dividingBy: 1)
+                        phase = 1 - pow(1 - phase, 1.6)            // fast in, soft out
+                        let w = max(18, size.width * 0.22)
+                        let x = -w + (size.width + w) * phase
+                        let rect = CGRect(x: x, y: 0, width: w, height: size.height)
+                        let fade = sin(.pi * phase)                  // invisible at both ends
+                        g.fill(Path(rect), with: .linearGradient(
+                            Gradient(colors: [.clear, .white.opacity(0.55 * fade), .clear]),
+                            startPoint: CGPoint(x: rect.minX, y: 0), endPoint: CGPoint(x: rect.maxX, y: 0)))
+                    }
+                }
+            }
+            .allowsHitTesting(false)
+            .transition(.opacity)
+        }
+    }
+}
+
+/// The bar's glow breathes while power is being drawn.
+struct PowerGlow: ViewModifier {
+    let active: Bool
+    let color: Color
+    func body(content: Content) -> some View {
+        if active {
+            TimelineView(.animation(minimumInterval: 1.0 / 30)) { ctx in
+                let pulse = 0.5 + 0.5 * sin(ctx.date.timeIntervalSinceReferenceDate * 2 * .pi / 1.6)
+                content.shadow(color: color.opacity(0.35 + 0.45 * pulse), radius: 3 + 6 * pulse)
+            }
+        } else {
+            content
         }
     }
 }

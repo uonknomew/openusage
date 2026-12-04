@@ -85,6 +85,13 @@ enum DesktopSessionDirectory {
         return cache[id]
     }
 
+    /// Every session the Claude app knows, keyed by CLI session id (for search).
+    static func allEntries() -> [String: Entry] {
+        lock.lock(); defer { lock.unlock() }
+        refreshIfStale()
+        return cache
+    }
+
     static func entry(forDesktopID id: String) -> Entry? {
         lock.lock(); defer { lock.unlock() }
         refreshIfStale()

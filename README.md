@@ -8,6 +8,7 @@ A fork of [robinebers/openusage](https://github.com/robinebers/openusage) that a
 - **"Waiting for your reply" is not "done".** A session that ended by asking you something shows amber, not green.
 - **Usage-limit stops.** Sessions cut off by a usage limit show "Usage limit · resets 3am" instead of looking finished, and a **Wake all** button sends them `continue` once the limit has reset (needs Accessibility permission).
 - **Auto-clear.** A finished task disappears once you've opened it in the Claude app, by any route.
+- **Type to find a session.** With the cursor resting on the task panel, just start typing: it searches every session by what you typed in it (and its title). ↑↓ to pick, Return to open, Esc to clear.
 - **Running count in the menu bar.** A small counter next to the icon shows how many tasks are running.
 - **Bars that look busy when they are.** The Claude and Codex limit bars stream light and pulse while a task of theirs is running.
 - **Session sounds.** One sound when a task finishes, another when it needs you. Put your own `OpenUsage Done` and `OpenUsage Needs You` files in `~/Library/Sounds`; fill `~/Library/Sounds/OpenUsage Done Pool` with sounds and every finished task plays a random one (never the same twice in a row). Easter eggs: about one finish in twelve plays a random sound from `~/Library/Sounds/OpenUsage Eggs` instead. No sounds ship with the app. If you have Cruelty Squad or Minecraft (Java) installed, `python3 script/fetch_game_sounds.py` fills both folders from your own copies (needs ffmpeg).

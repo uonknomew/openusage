@@ -55,6 +55,10 @@ final class TaskPanelModel {
     var revealed = false
     /// Row frames in the panel's top-left coordinate space, reported by the view.
     @ObservationIgnored var rowFrames: [String: CGRect] = [:]
+    /// Type-to-search: what has been typed while the cursor rests on the panel, the matching sessions, and the picked one.
+    var query = ""
+    var results: [SessionSearch.Hit] = []
+    var selected = 0
 }
 
 // MARK: - Task panel
@@ -108,6 +112,7 @@ struct TaskPanelView: View {
     var onOpen: (TaskLine) -> Void = { _ in }
     var onSettings: () -> Void = {}
     var onClearFinished: () -> Void = {}
+    var onOpenSearch: (SessionSearch.Hit) -> Void = { _ in }
 
     private var items: [AgentRequest] { model.items }
     private var running: Int { items.filter { $0.phase == .working }.count }
@@ -120,7 +125,9 @@ struct TaskPanelView: View {
                 header
                     .padding(.top, 12)
                     .padding(.bottom, 12)
-                if model.lines.isEmpty {
+                if !model.query.isEmpty {
+                    searchResults
+                } else if model.lines.isEmpty {
                     Text("Nothing running")
                         .font(.system(size: 13))
                         .foregroundStyle(PacerStyle.secondary)
@@ -160,6 +167,47 @@ struct TaskPanelView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .animation(.easeOut(duration: 0.8), value: mood)
         .allowsHitTesting(false)
+    }
+
+    /// Typed while hovering: the query and the sessions whose prompts or title match it.
+    private var searchResults: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass").font(.system(size: 12, weight: .semibold)).foregroundStyle(Color(white: 0.6))
+                (Text(model.query) + Text("▏").foregroundColor(PacerStyle.orange))
+                    .font(.system(size: 14, weight: .medium))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Text("esc").font(.system(size: 10, weight: .semibold)).foregroundStyle(Color(white: 0.45))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.08)))
+            if model.results.isEmpty {
+                Text("No session where you typed that")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(PacerStyle.secondary)
+                    .padding(.vertical, 8).padding(.horizontal, 4)
+            } else {
+                ForEach(Array(model.results.enumerated()), id: \.element.id) { i, hit in
+                    Button { onOpenSearch(hit) } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(PacerStyle.short(hit.title)).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                            if !hit.snippet.isEmpty {
+                                Text(hit.snippet).font(.system(size: 11.5)).foregroundStyle(Color(white: 0.62)).lineLimit(1)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(Color.white.opacity(i == model.selected ? 0.14 : 0.04)))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
     }
 
     // The score line: how many are running, need you, or are done, as lit counters.
@@ -600,7 +648,10 @@ final class WorkingOverlayController {
         hosting.rootView = TaskPanelView(model: model,
                                          onOpen: { [weak self] in self?.open($0) },
                                          onSettings: { [weak self] in self?.closeNow(); self?.openDashboard() },
-                                         onClearFinished: { [weak self] in self?.clearFinished() })
+                                         onClearFinished: { [weak self] in self?.clearFinished() },
+                                         onOpenSearch: { [weak self] in self?.openHit($0) })
+        // The search index is built in the background at launch (a first full read takes a while).
+        Task.detached(priority: .utility) { SessionSearch.refresh() }
         itemHover.onChange = { [weak self] inside in if inside { self?.startPolling() } }
         observe()
         monitor.onEvent = { [weak self] in self?.peek($0) }
@@ -647,6 +698,8 @@ final class WorkingOverlayController {
         if let island = islandOnScreen { zone = zone.union(island.insetBy(dx: -Self.stayMargin, dy: -Self.stayMargin)) }
         if blockedUntilExit { if !onItem { blockedUntilExit = false } else { return } }
         let inside = hoverWanted ? (islandOnScreen?.insetBy(dx: -24, dy: -24).contains(p) ?? false) : (islandOnScreen?.contains(p) ?? false)
+        // Resting on the panel itself hands it the keyboard, so typing starts a search; leaving gives it back.
+        updateKeyboard(cursorOnPanel: islandOnScreen?.contains(p) ?? false)
         if inside {
             outsideSince = nil
             if insideSince == nil { insideSince = now }
@@ -678,6 +731,70 @@ final class WorkingOverlayController {
     }
 
     private func stopPolling() { poll?.invalidate(); poll = nil; insideSince = nil; outsideSince = nil }
+
+    // MARK: Type-to-search
+
+    private var keyMonitor: Any?
+
+    private func updateKeyboard(cursorOnPanel: Bool) {
+        guard let panel, isShown else { return }
+        if cursorOnPanel, !panel.isKeyWindow {
+            panel.makeKey()
+            if keyMonitor == nil {
+                keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                    // Local monitors run on the main thread.
+                    nonisolated(unsafe) let e = event
+                    let handled = MainActor.assumeIsolated { self?.handleKey(e) ?? false }
+                    return handled ? nil : event
+                }
+                Task.detached(priority: .utility) { SessionSearch.refresh() }   // pick up new prompts since last time
+            }
+        } else if !cursorOnPanel, model.query.isEmpty, panel.isKeyWindow {
+            panel.resignKey()
+        }
+    }
+
+    private func endSearch() {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
+        model.query = ""; model.results = []; model.selected = 0
+        if panel?.isKeyWindow == true { panel?.resignKey() }
+    }
+
+    /// Keys while the panel holds the keyboard: letters search, ↑↓ pick, Return opens, ⌫ deletes, Esc clears/closes.
+    func handleKey(_ event: NSEvent) -> Bool {
+        guard let panel, panel.isKeyWindow else { return false }
+        if event.modifierFlags.contains(.command) { return false }
+        switch event.keyCode {
+        case 53:   // Esc
+            if model.query.isEmpty { endSearch(); closeNow() } else { setQuery("") }
+        case 51:   // Delete
+            if !model.query.isEmpty { setQuery(String(model.query.dropLast())) }
+        case 36, 76:   // Return
+            if model.results.indices.contains(model.selected) { openHit(model.results[model.selected]) }
+        case 125: if !model.results.isEmpty { model.selected = min(model.results.count - 1, model.selected + 1) }
+        case 126: model.selected = max(0, model.selected - 1)
+        default:
+            guard let chars = event.characters, !chars.isEmpty,
+                  chars.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }) else { return false }
+            if model.query.isEmpty && chars == " " { return true }
+            setQuery(model.query + chars)
+        }
+        return true
+    }
+
+    private func setQuery(_ q: String) {
+        model.query = q
+        model.results = q.isEmpty ? [] : SessionSearch.search(q)
+        model.selected = 0
+        render()
+    }
+
+    private func openHit(_ hit: SessionSearch.Hit) {
+        openSession(hit.desktopID)
+        endSearch()
+        closeNow()
+    }
 
     // MARK: Actions
 
@@ -813,6 +930,7 @@ final class WorkingOverlayController {
 
     private func hide() {
         guard isShown, let panel else { return }
+        endSearch()
         isShown = false
         model.hoveredRow = nil
         generation += 1
@@ -841,7 +959,7 @@ final class WorkingOverlayController {
 
     private func makePanelIfNeeded() -> NSPanel {
         if let panel { return panel }
-        let p = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let p = KeyablePanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = false
@@ -897,4 +1015,10 @@ struct ProviderHeader: View {
         .padding(.top, 4)
         .padding(.bottom, 1)
     }
+}
+
+
+/// A borderless panel that can take the keyboard (for type-to-search) without activating OpenUsage.
+final class KeyablePanel: NSPanel {
+    override var canBecomeKey: Bool { true }
 }

@@ -213,6 +213,9 @@ enum SessionActivityReader {
         return state.lines
     }
 
+    /// The transcript file of a CLI session, if it exists.
+    static func transcriptURL(for sid: String) -> URL? { lock.withLock { locate(sid) } }
+
     private static func locate(_ sid: String) -> URL? {
         if let url = paths[sid], FileManager.default.fileExists(atPath: url.path) { return url }
         let name = sid + ".jsonl"

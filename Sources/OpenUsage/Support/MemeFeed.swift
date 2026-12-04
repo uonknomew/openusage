@@ -61,9 +61,19 @@ enum MemeFeed {
         lock.withLock { UserDefaults.standard.set(pool.filter { $0 != url }, forKey: poolKey) }
     }
 
+    /// Fills the pool in the background at launch, so the first open already has the full variety.
+    static func warmUp() {
+        guard isEnabled else { return }
+        Task.detached(priority: .utility) { await refreshIfStale() }
+    }
+
     private static func refreshIfStale() async {
-        guard lock.withLock({ pool.isEmpty || Date().timeIntervalSince(fetchedAt) > 20 * 60 }) else { return }
+        // Also refresh at once when the subreddit list changed since the last fetch.
+        let subsKey = subreddits.joined(separator: ",")
+        guard lock.withLock({ pool.isEmpty || Date().timeIntervalSince(fetchedAt) > 20 * 60
+                               || UserDefaults.standard.string(forKey: "memes.fetchedSubs") != subsKey }) else { return }
         lock.withLock { fetchedAt = Date() }
+        UserDefaults.standard.set(subsKey, forKey: "memes.fetchedSubs")
         var found: [String] = []
         for sub in subreddits {
             guard let api = URL(string: "https://meme-api.com/gimme/\(sub)/50"),

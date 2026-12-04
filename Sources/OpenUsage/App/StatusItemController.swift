@@ -130,6 +130,7 @@ final class StatusItemController: NSObject {
         heightController.installBridge()
 
         AgentSessionMonitor.shared.start()
+        MemeFeed.warmUp()
         observeRunningCount()
         let overlay = WorkingOverlayController(
             anchor: { [weak self] in

@@ -184,7 +184,7 @@ enum WastedSubscriptionSnapshot {
 struct Meme {
     let file: String; let joke: String
     static func pick(multiple m: Double, seed: Int) -> Meme {
-        func one(_ f: String, _ jokes: [String]) -> Meme { Meme(file: f, joke: jokes[abs(seed) % jokes.count]) }
+        func one(_ f: String, _ jokes: [String]) -> Meme { Meme(file: f, joke: JokeRotation.next(from: jokes, seed: seed)) }
         switch m {
         case ..<1: return one("crying", ["They're making money on you. Use it harder.", "You paid for a buffet and ate a cracker."])
         case ..<3: return one("fine", ["Roughly break-even. This is fine.", "Fair trade. How boring."])
@@ -430,5 +430,24 @@ final class GIFFillView: NSView, @MainActor NSSharingServicePickerDelegate {
         a.repeatCount = .infinity
         a.isRemovedOnCompletion = false
         player.add(a, forKey: "gif")
+    }
+}
+
+
+/// Deals jokes without repeats: every line of a tier is shown once before any comes back (remembered across opens).
+enum JokeRotation {
+    nonisolated(unsafe) private static var dealt: [Int: String] = [:]   // seed → joke, so one open keeps its line
+    private static let seenKey = "wasted.jokesSeen"
+
+    static func next(from jokes: [String], seed: Int) -> String {
+        if let j = dealt[seed], jokes.contains(j) { return j }
+        var seen = Set(UserDefaults.standard.stringArray(forKey: seenKey) ?? [])
+        var fresh = jokes.filter { !seen.contains($0) }
+        if fresh.isEmpty { seen.subtract(jokes); fresh = jokes }
+        let j = fresh[abs(seed) % fresh.count]
+        seen.insert(j)
+        UserDefaults.standard.set(Array(seen), forKey: seenKey)
+        dealt[seed] = j
+        return j
     }
 }

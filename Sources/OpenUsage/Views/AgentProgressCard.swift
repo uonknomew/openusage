@@ -25,15 +25,13 @@ struct AgentProgressCard: View {
             if !requests.isEmpty {
                 // The clock only ticks while the popover is on screen.
                 TimelineView(.periodic(from: .now, by: shown ? 1 : 3600)) { context in
-                    VStack(alignment: .leading, spacing: 5) {
+                    VStack(alignment: .leading, spacing: 3) {
                         wakeBar(now: context.date)
                         ForEach(flattened) { line in
-                            VStack(alignment: .leading, spacing: 3) {
-                                if let header = line.header { ProviderHeader(provider: header.provider, count: header.count) }
-                                else { session(line, now: context.date) }
-                                ForEach(Array((line.node.request?.subtasks ?? []).enumerated()), id: \.offset) { _, task in
-                                    subtask(task).padding(.leading, CGFloat(line.depth + 1) * Self.indent)
-                                }
+                            if let header = line.header {
+                                ProviderHeader(provider: header.provider, count: header.count).padding(.top, 4)
+                            } else {
+                                session(line, now: context.date)
                             }
                         }
                     }
@@ -75,7 +73,7 @@ struct AgentProgressCard: View {
         }
     }
 
-    private static let indent: CGFloat = 22
+    private static let indent: CGFloat = 14
 
     private struct Line: Identifiable {
         let node: AgentNode; let depth: Int; var header: (provider: String, count: Int)? = nil
@@ -101,7 +99,7 @@ struct AgentProgressCard: View {
     private func session(_ line: Line, now: Date) -> some View {
         Group {
             if let request = line.node.request {
-                Button { open(request) } label: { SessionCard(r: request, child: line.depth > 0, now: now) }
+                Button { open(request) } label: { CompactSessionRow(r: request, child: line.depth > 0, now: now) }
                     .buttonStyle(.plain)
                     .contentShape(Rectangle())
             } else {
@@ -193,5 +191,74 @@ enum AgentProgressSnapshot {
                 try? png.write(to: URL(fileURLWithPath: path))
             }
         }
+    }
+}
+
+
+/// One session as a calm, readable row for the narrow dashboard: a small status ring, the short name, one status
+/// line with room to breathe, and the time. Background work under it is a small count, not extra rows; a session
+/// another one started sits indented under it with a thin guide line.
+struct CompactSessionRow: View {
+    let r: AgentRequest
+    var child = false
+    var now = Date()
+    @State private var hovered = false
+
+    private var color: Color { PacerStyle.color(r) }
+
+    private var status: String {
+        var words: String
+        switch r.phase {
+        case .done: words = r.detail.hasPrefix("Stopped") ? r.detail : "Done"
+        case .needsYou: words = r.detail.isEmpty ? "Needs you" : r.detail
+        case .working:
+            words = ["", "Working"].contains(r.detail) ? "Working" : r.detail
+            if words == "Waiting for background work" { words = "Background work" }
+        }
+        if r.phase == .working, let p = r.percent { words += " · \(p)%" }
+        return words
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if child {
+                Rectangle().fill(Color.primary.opacity(0.15)).frame(width: 1.5, height: 26)
+            }
+            TaskIcon(request: r, now: now, small: true)
+                .frame(width: 20, height: 20)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(PacerStyle.short(r.title.isEmpty ? "Claude Code" : r.title))
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .lineLimit(1)
+                Text(status)
+                    .font(.system(size: 11))
+                    .foregroundStyle(r.phase == .working ? AnyShapeStyle(.secondary) : AnyShapeStyle(color))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            Spacer(minLength: 4)
+            if !r.subtasks.isEmpty {
+                HStack(spacing: 2) {
+                    Image(systemName: "square.stack.fill").font(.system(size: 8.5))
+                    Text("\(r.subtasks.count)").font(.system(size: 10.5, weight: .semibold)).monospacedDigit()
+                }
+                .foregroundStyle(.secondary)
+                .help(r.subtasks.map(\.title).joined(separator: "\n"))
+            }
+            Text(SessionCard.elapsed(r, now: now))
+                .font(.system(size: 11))
+                .monospacedDigit()
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.primary.opacity(hovered ? 0.09 : 0.045))
+        )
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 }
+        .help(r.title)
+        .accessibilityElement(children: .combine)
     }
 }

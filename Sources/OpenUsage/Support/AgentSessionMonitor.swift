@@ -129,8 +129,13 @@ final class AgentSessionMonitor {
     }
 
     static func dismiss(_ request: AgentRequest) {
-        let kept = dismissed.union([request.id + "/" + request.promptID]).sorted().suffix(60)
-        UserDefaults.standard.set(kept.joined(separator: "\n"), forKey: dismissedKey)
+        // Kept in the order they were cleared (newest last): a sorted cap dropped fresh entries at once, so the same
+        // sessions were cleared again on every poll.
+        let key = request.id + "/" + request.promptID
+        var order = (UserDefaults.standard.string(forKey: dismissedKey) ?? "").split(separator: "\n").map(String.init)
+        guard !order.contains(key) else { return }
+        order.append(key)
+        UserDefaults.standard.set(order.suffix(400).joined(separator: "\n"), forKey: dismissedKey)
     }
 
     func start() {

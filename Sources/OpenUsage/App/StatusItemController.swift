@@ -397,11 +397,16 @@ final class StatusItemController: NSObject {
     }
 
     /// How many AI tasks are running right now, shown next to the menu-bar icon (nothing when none is).
+    private var shownRunningCount = -1
     private func observeRunningCount() {
         let count = withObservationTracking { AgentSessionMonitor.shared.working.count } onChange: { [weak self] in
             Task { @MainActor [weak self] in self?.observeRunningCount() }
         }
         guard let button = statusItem.button else { return }
+        // Only touch the title when the number changes: re-setting it relays out the menu-bar item, and doing that
+        // every poll made clicks on the item get lost.
+        guard count != shownRunningCount else { return }
+        shownRunningCount = count
         if count == 0 {
             if button.attributedTitle.length > 0 { button.attributedTitle = NSAttributedString(string: ""); button.imagePosition = .imageOnly }
             return

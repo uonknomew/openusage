@@ -14,12 +14,16 @@ struct AgentProgressCard: View {
             if let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: CodexProgressReader.appBundleID) { NSWorkspace.shared.open(app) }
         } else if let url = URL(string: "claude://claude.ai/epitaxy/\(request.desktopID)") { NSWorkspace.shared.open(url) }
         guard request.phase == .done else { return }
-        withAnimation(.easeOut(duration: 0.2)) { monitor.dismissNow(request) }
+        monitor.dismissNow(request)
     }
 
     @Environment(\.popoverIsVisible) private var shown
+    @AppStorage(TaskSort.key) private var sortRaw = TaskSort.recent.rawValue
+    private var sort: TaskSort { TaskSort(rawValue: sortRaw) ?? .recent }
+    private var hover = DashboardRowHover.shared
 
     var body: some View {
+        let lines = flattened
         ZStack(alignment: .top) {
             Color.clear.frame(height: 0)
             if !requests.isEmpty {
@@ -27,21 +31,54 @@ struct AgentProgressCard: View {
                 TimelineView(.periodic(from: .now, by: shown ? 1 : 3600)) { context in
                     VStack(alignment: .leading, spacing: 3) {
                         wakeBar(now: context.date)
-                        ForEach(flattened) { line in
+                        ForEach(lines) { line in
                             if let header = line.header {
-                                ProviderHeader(provider: header.provider, count: header.count).padding(.top, 4)
+                                ProviderHeader(provider: header.provider, count: header.count,
+                                               sortMenu: line.id == lines.first?.id ? AnyView(sortMenu) : nil)
+                                    .padding(.top, 4)
                             } else {
                                 session(line, now: context.date)
                             }
                         }
                     }
+                    // A changed word or number swaps in place: no crossfade between old and new text while rows move.
+                    .contentTransition(.identity)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, density.sectionSpacing)
-                .transition(.opacity.combined(with: .scale(scale: 0.97)))
+                .transition(.opacity)
             }
         }
-        .animation(.easeOut(duration: 0.25), value: requests)
+        // Rows reordering, coming or going snap to their new places. Filmed frame by frame, every animated version
+        // looked broken mid-move: translucent rows slid through each other, an incoming row faded in over the row
+        // making room, and rings lagged behind their rows. Text updates in place (no crossfade); only a ring or bar
+        // eases to its new value. Just the whole list appearing or going away fades.
+        .animation(Motion.move, value: requests.isEmpty)
+        .onChange(of: shown, initial: true) { _, on in
+            if on { hover.start() } else { hover.stop() }
+        }
+        .onDisappear { hover.stop() }
+    }
+
+    /// Sort order for the task list (shared with the floating task panel).
+    private var sortMenu: some View {
+        Menu {
+            Picker("Sort Tasks", selection: Binding(get: { sort }, set: { sortRaw = $0.rawValue })) {
+                ForEach(TaskSort.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "arrow.up.arrow.down").font(.system(size: 8.5, weight: .bold))
+                Text(sort.title).font(.system(size: 10, weight: .medium))
+            }
+            .foregroundStyle(.secondary)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("Sort Tasks")
     }
 
     /// Sessions a usage limit stopped: one button wakes them all once the limit has reset.
@@ -84,7 +121,7 @@ struct AgentProgressCard: View {
     /// the sessions it started.
     private var flattened: [Line] {
         func walk(_ n: AgentNode, _ depth: Int) -> [Line] { [Line(node: n, depth: depth)] + n.children.flatMap { walk($0, min(depth + 1, 3)) } }
-        let roots = AgentNode.tree(requests, lookup: DesktopSessionDirectory.entry(forDesktopID:))
+        let roots = AgentNode.tree(requests, lookup: DesktopSessionDirectory.entry(forDesktopID:), sort: sort)
         var out: [Line] = []
         for provider in ["Claude", "Codex"] {
             let group = roots.filter { PacerStyle.provider(of: $0.id) == provider }
@@ -99,7 +136,9 @@ struct AgentProgressCard: View {
     private func session(_ line: Line, now: Date) -> some View {
         Group {
             if let request = line.node.request {
-                Button { open(request) } label: { CompactSessionRow(r: request, child: line.depth > 0, now: now) }
+                Button { open(request) } label: {
+                    CompactSessionRow(r: request, child: line.depth > 0, now: now, hovered: hover.hovered == line.id)
+                }
                     .buttonStyle(.plain)
                     .contentShape(Rectangle())
             } else {
@@ -122,6 +161,8 @@ struct AgentProgressCard: View {
                 .buttonStyle(.plain)
             }
         }
+        // Lets the hover tracker find this row on screen by position (hover events get lost when rows move).
+        .background(ScreenFrameReader(id: line.id))
         .padding(.leading, CGFloat(line.depth) * Self.indent)
     }
 
@@ -136,40 +177,6 @@ struct AgentProgressCard: View {
         }
         .padding(.horizontal, 6)
         .accessibilityElement(children: .combine)
-    }
-}
-
-struct ProgressRing: View {
-    let percent: Int?
-    let phase: AgentRequest.Phase
-    var lineWidth: CGFloat = 4
-    var showsLabel = true
-    @State private var spin = false
-
-    private var tint: Color {
-        switch phase { case .done: return .green; case .needsYou: return .orange; case .working: return .accentColor }
-    }
-
-    var body: some View {
-        ZStack {
-            Circle().stroke(Color.primary.opacity(0.12), lineWidth: lineWidth)
-            if let percent {
-                Circle()
-                    .trim(from: 0, to: CGFloat(max(2, min(100, percent))) / 100)
-                    .stroke(tint, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                    .animation(.easeOut(duration: 0.5), value: percent)
-                if showsLabel { Text(phase == .done ? "✓" : "\(percent)")
-                    .font(.system(size: 10, weight: .semibold, design: .rounded))
-                    .monospacedDigit() }
-            } else {
-                Circle()
-                    .trim(from: 0, to: 0.25)
-                    .stroke(tint, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-                    .rotationEffect(.degrees(spin ? 270 : -90))
-                    .onAppear { withAnimation(.linear(duration: 1.1).repeatForever(autoreverses: false)) { spin = true } }
-            }
-        }
     }
 }
 
@@ -202,7 +209,8 @@ struct CompactSessionRow: View {
     let r: AgentRequest
     var child = false
     var now = Date()
-    @State private var hovered = false
+    /// From the dashboard's cursor tracker, not `onHover`: enter/exit events are lost when rows move under the cursor.
+    var hovered = false
 
     private var color: Color { PacerStyle.color(r) }
 
@@ -255,10 +263,9 @@ struct CompactSessionRow: View {
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(Color.primary.opacity(hovered ? 0.09 : 0.045))
+                .animation(Motion.hover, value: hovered)
         )
         .contentShape(Rectangle())
-        .onHover { hovered = $0 }
-        .help(r.title)
         .accessibilityElement(children: .combine)
     }
 }

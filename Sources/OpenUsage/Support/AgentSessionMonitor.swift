@@ -140,6 +140,7 @@ final class AgentSessionMonitor {
 
     func start() {
         guard task == nil else { return }
+        if ProcessInfo.processInfo.environment["OPENUSAGE_DEMO_TASKS"] != nil { startDemo(); return }
         task = Task { [weak self] in
             while !Task.isCancelled {
                 let dismissed = Self.dismissed
@@ -177,4 +178,35 @@ final class AgentSessionMonitor {
         }
         if visible != requests { requests = visible }
     }
+
+    /// Self-check: `OPENUSAGE_DEMO_TASKS=1` replaces the real sessions with made-up ones that change state, reorder,
+    /// come and go every 2.5 s, so the list's motion can be filmed. No sounds, no panel, nothing dismissed.
+    private func startDemo() {
+        player = SilentSessionSoundPlayer()
+        task = Task { [weak self] in
+            var step = 0
+            let base = Date()
+            let names = ["Refactor settings screen", "Fix flaky login test", "Write release notes",
+                         "Migrate database schema", "Polish onboarding copy"]
+            let details = ["Thinking", "Running a command", "Editing files", "Waiting for background work", "Reading files"]
+            while !Task.isCancelled {
+                var out: [AgentRequest] = []
+                for i in 0..<names.count where !(step % 4 == 3 && i == 4) {
+                    let phase: AgentRequest.Phase = (i + step) % 5 == 0 ? .needsYou : ((i + step) % 7 == 0 ? .done : .working)
+                    out.append(AgentRequest(id: "demo-\(i)", desktopID: "local_demo\(i)", promptID: "p\(i)", title: names[i], project: "demo",
+                                            percent: phase == .working ? min(99, 5 + ((i * 17 + step * 23) % 95)) : nil, phase: phase,
+                                            updatedAt: base.addingTimeInterval(Double((i * 3 + step * 5) % 11) + Double(step)),
+                                            startedAt: base.addingTimeInterval(-Double(60 * (i + 1))), remaining: nil,
+                                            detail: phase == .working ? details[(i + step) % details.count] : ""))
+                }
+                if self?.requests != out { self?.requests = out }
+                step += 1
+                try? await Task.sleep(for: .seconds(2.5))
+            }
+        }
+    }
+}
+
+private struct SilentSessionSoundPlayer: SessionSoundPlaying {
+    func play(_ name: String) {}
 }

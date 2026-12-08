@@ -29,7 +29,7 @@ struct CopyFeedbackButton: View {
             Image(systemName: copied ? "checkmark" : "doc.on.doc")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(copied ? Color.green : Color.secondary)
-                .symbolEffect(.bounce, value: reduceAnimations ? false : copied)
+                .contentTransition(.opacity)   // no bounce: the checkmark just fades in
                 .frame(width: 28, height: 28)
                 .contentShape(Rectangle())
         }

@@ -365,7 +365,7 @@ struct RateLimitResetsDetail: View {
 
     /// One clock for every claim-flow layout change (card expand/collapse, node swap, banner, credit
     /// removal), so the rail, the rows, and the popover height all move together.
-    private static let flowAnimation: Animation = .snappy(duration: 0.25)
+    private static let flowAnimation: Animation = .timingCurve(0.16, 0, 0, 1, duration: 0.3)
 
     private func beginConfirm(_ date: Date) {
         if redeemRequestIDs[date] == nil {

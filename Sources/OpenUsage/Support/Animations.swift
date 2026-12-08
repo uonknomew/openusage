@@ -2,8 +2,14 @@ import SwiftUI
 
 /// Shared motion vocabulary so every transition feels consistent and "Apple-native".
 enum Motion {
-    static let spring = Animation.spring(response: 0.42, dampingFraction: 1.0)   // critically damped: quick start, soft settle, no overshoot
-    static let modeSwitch = Animation.easeInOut(duration: 0.18)
+    /// The one curve for everything: fast in, long soft settle, no overshoot (cubic-bezier(0.16, 0, 0, 1)).
+    /// Kept under its old name so every caller moves to it; it is not a spring any more.
+    static let spring = Animation.timingCurve(0.16, 0, 0, 1, duration: 0.42)
+    static let modeSwitch = Animation.timingCurve(0.16, 0, 0, 1, duration: 0.22)
+    /// Rows of a live list moving to their new places after a reorder: one calm move.
+    static let move = Animation.timingCurve(0.16, 0, 0, 1, duration: 0.38)
+    /// A small hover/highlight change.
+    static let hover = Animation.timingCurve(0.16, 0, 0, 1, duration: 0.16)
 
     /// The single transaction policy behind Reduce Animations. `disablesAnimations` prevents inner
     /// `.animation` modifiers from restoring motion after this root policy clears an explicit animation.

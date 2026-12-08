@@ -11,6 +11,8 @@ A fork of [robinebers/openusage](https://github.com/robinebers/openusage), the m
 | **Usage-limit stops** | Cut-off sessions show when the limit resets. **Wake all** sends them `continue` once it has (needs Accessibility permission). |
 | **Auto-clear** | A finished task disappears once you open it in the Claude app, by any route. |
 | **Type to find** | Rest the cursor on the task panel and type: it searches every session by title and by what you typed in it. ↑↓ to pick, Return to open, Esc to clear. |
+| **Sort** | Pick the order from the section header: recent activity, started, name, progress, or needs-you first. Remembered, and the floating panel follows it. |
+| **Peek** | Rest the cursor on a task to see its last prompt, latest reply and current step beside the list. |
 | **At a glance** | A running-task counter by the menu bar icon, and limit bars that stream light while a task is working. |
 
 One-shot `codex exec` runs started by other tools are left out of the list.
@@ -37,7 +39,7 @@ python3 script/fetch_game_sounds.py
 
 ## Look
 
-Liquid Glass panels and compact, readable session rows on the dashboard.
+Liquid Glass panels and compact, readable session rows on the dashboard. All motion uses one fast-in, slow-out curve with no bounce; rows snap to their new place when tasks reorder instead of sliding through each other.
 
 ## Build
 

@@ -14,7 +14,8 @@ struct TaskLine: Identifiable, Equatable {
 
     /// The session tree in display order: every session, the sessions it started under it, and under each its running
     /// subagents and background tasks. Nothing is paged away.
-    static func lines(_ requests: [AgentRequest], lookup: (String) -> DesktopSessionDirectory.Entry?) -> [TaskLine] {
+    static func lines(_ requests: [AgentRequest], lookup: (String) -> DesktopSessionDirectory.Entry?,
+                      sort: TaskSort = .recent) -> [TaskLine] {
         func walk(_ n: AgentNode, _ depth: Int) -> [TaskLine] {
             var out: [TaskLine] = []
             if let r = n.request {
@@ -28,7 +29,7 @@ struct TaskLine: Identifiable, Equatable {
             return out + n.children.flatMap { walk($0, min(depth + 1, 3)) }
         }
         // Claude first, then Codex, each under its own header.
-        let roots = AgentNode.tree(requests, lookup: lookup)
+        let roots = AgentNode.tree(requests, lookup: lookup, sort: sort)
         var out: [TaskLine] = []
         for provider in ["Claude", "Codex"] {
             let group = roots.filter { PacerStyle.provider(of: $0.id) == provider }
@@ -139,10 +140,13 @@ struct TaskPanelView: View {
                                 // Rows rise in one after another when the panel opens: quick start, soft settle.
                                 .opacity(model.revealed ? 1 : 0)
                                 .offset(y: model.revealed ? 0 : 9)
-                                .animation(model.revealed ? .timingCurve(0.2, 0.8, 0.2, 1, duration: 0.34).delay(0.04 + Double(min(index, 10)) * 0.028) : nil,
+                                .animation(model.revealed ? .timingCurve(0.16, 0, 0, 1, duration: 0.34).delay(0.04 + Double(min(index, 10)) * 0.028) : nil,
                                            value: model.revealed)
                         }
                     }
+                    // Text that changes swaps in place (no crossfade). Reorders and rows coming or going snap: the
+                    // panel window resizes at once, so moving rows would be clipped, and crossing rows overlap.
+                    .contentTransition(.identity)
                 }
             }
             .padding(.horizontal, 12)
@@ -165,7 +169,7 @@ struct TaskPanelView: View {
             Circle().fill(PacerStyle.violet).frame(width: 260, height: 260).blur(radius: 80).opacity(0.26).offset(x: 160, y: 120)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(.easeOut(duration: 0.8), value: mood)
+        .animation(.timingCurve(0.16, 0, 0, 1, duration: 0.8), value: mood)
         .allowsHitTesting(false)
     }
 
@@ -244,7 +248,7 @@ struct TaskPanelView: View {
         .background(Capsule().fill(n > 0 ? color.opacity(0.16) : Color.white.opacity(0.05)))
         .overlay(Capsule().strokeBorder(n > 0 ? color.opacity(0.35) : Color.white.opacity(0.08), lineWidth: 0.6))
         .opacity(n > 0 ? 1 : 0.6)
-        .animation(.easeOut(duration: 0.3), value: n)
+        .animation(.timingCurve(0.16, 0, 0, 1, duration: 0.3), value: n)
     }
 
     @ViewBuilder
@@ -324,12 +328,13 @@ struct SessionCard: View {
                 }
                 if r.phase == .working, let p = r.percent {
                     GeometryReader { g in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color.primary.opacity(0.09))
-                            Capsule().fill(LinearGradient(colors: [color, PacerStyle.hot], startPoint: .leading, endPoint: .trailing))
-                                .frame(width: max(4, g.size.width * CGFloat(min(100, max(0, p))) / 100))
-                                .shadow(color: color.opacity(0.7), radius: 3)
-                                .animation(.timingCurve(0.2, 0.8, 0.2, 1, duration: 0.6), value: p)
+                        EasedValue(value: Double(p), duration: 0.6) { v in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.primary.opacity(0.09))
+                                Capsule().fill(LinearGradient(colors: [color, PacerStyle.hot], startPoint: .leading, endPoint: .trailing))
+                                    .frame(width: max(4, g.size.width * CGFloat(min(100, max(0, v))) / 100))
+                                    .shadow(color: color.opacity(0.7), radius: 3)
+                            }
                         }
                     }
                     .frame(height: 3)
@@ -339,9 +344,8 @@ struct SessionCard: View {
             Spacer(minLength: 6)
             VStack(alignment: .trailing, spacing: 2) {
                 if r.phase == .working, let p = r.percent {
+                    // No animation tied to `p` here: it would also carry the label's move when the row changes place.
                     Text("\(p)%").font(.system(size: 12.5, weight: .bold, design: .rounded)).monospacedDigit()
-                        .contentTransition(.numericText())
-                        .animation(.easeOut(duration: 0.3), value: p)
                 }
                 Text(Self.elapsed(r, now: now))
                     .font(.system(size: 11))
@@ -352,20 +356,22 @@ struct SessionCard: View {
         .padding(.leading, child ? 11 : 13)
         .padding(.trailing, 11)
         .padding(.vertical, child ? 6 : 8)
+        // Hover and the finish highlight animate only the card's surface, never its contents: an animation on the whole
+        // card would also carry any change of text or position that lands in the same update.
         .background(
             ZStack(alignment: .leading) {
-                Color.primary.opacity(hovered ? 0.11 : 0.06)
+                Color.primary.opacity(hovered ? 0.11 : 0.06).animation(Motion.hover, value: hovered)
                 LinearGradient(colors: [color.opacity(r.phase == .done ? 0.16 : 0.30), .clear], startPoint: .leading, endPoint: UnitPoint(x: 0.6, y: 0.5))
                 Rectangle().fill(color).frame(width: 3).shadow(color: color, radius: 4)
             }
             .clipShape(shape)
+            .shadow(color: color.opacity(lit ? 0.45 : 0), radius: 10)
+            .animation(.timingCurve(0.16, 0, 0, 1, duration: 0.3), value: lit)
         )
         .overlay(shape.strokeBorder(LinearGradient(colors: [Color.primary.opacity(lit ? 0.5 : 0.22), Color.primary.opacity(0.04)],
-                                                   startPoint: .top, endPoint: .bottom), lineWidth: 0.7))
+                                                   startPoint: .top, endPoint: .bottom), lineWidth: 0.7)
+            .animation(.timingCurve(0.16, 0, 0, 1, duration: 0.3), value: lit))
         .overlay(Sheen(active: lit).clipShape(shape))
-        .shadow(color: color.opacity(lit ? 0.45 : 0), radius: 10)
-        .animation(.easeOut(duration: 0.3), value: lit)
-        .animation(.easeOut(duration: 0.18), value: hovered)
     }
 
     private var status: String {
@@ -426,12 +432,13 @@ struct TaskIcon: View {
                 .font(.system(size: small ? 8.5 : 11, weight: .bold))
                 .foregroundStyle(.white)
                 .shadow(color: color, radius: 3)
-                .contentTransition(.symbolEffect(.replace))
+                .contentTransition(.opacity)
         }
+        // The burst plays once when the row lights up (a finish); row ids are stable, so a reorder does not replay it.
         .onChange(of: burst, initial: true) { _, on in
             guard on else { return }
             wave = 0.001
-            withAnimation(.timingCurve(0.15, 0.8, 0.2, 1, duration: 0.9).delay(0.15)) { wave = 1 }
+            withAnimation(.timingCurve(0.16, 0, 0, 1, duration: 0.9).delay(0.15)) { wave = 1 }
         }
     }
 
@@ -439,20 +446,58 @@ struct TaskIcon: View {
         switch request.phase {
         case .working:
             if let p = request.percent {
-                Circle().trim(from: 0, to: CGFloat(max(3, min(100, p))) / 100)
-                    .stroke(stroke, style: StrokeStyle(lineWidth: line, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                    .animation(.timingCurve(0.2, 0.8, 0.2, 1, duration: 0.6), value: p)
+                EasedValue(value: Double(p), duration: 0.6) { v in
+                    Circle().trim(from: 0, to: CGFloat(max(3, min(100, v))) / 100)
+                        .stroke(stroke, style: StrokeStyle(lineWidth: line, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                }
             } else {
                 // No reported percentage yet: an arc that steps round with the 1 s clock (no free-running loop).
-                Circle().trim(from: 0, to: 0.28)
-                    .stroke(stroke, style: StrokeStyle(lineWidth: line, lineCap: .round))
-                    .rotationEffect(.degrees(Double(Int(now.timeIntervalSince1970) % 8) * 45))
-                    .animation(.easeOut(duration: 0.9), value: Int(now.timeIntervalSince1970))
+                SteppingArc(stroke: stroke, line: line, tick: Int(now.timeIntervalSince1970))
             }
         case .needsYou, .done:
             Circle().stroke(color, lineWidth: line)
         }
+    }
+}
+
+/// Eases a number to its new value on its own transaction. An `.animation(_, value:)` on the view instead would
+/// animate everything that changes with it, including its position when its row moves in the same update: the
+/// ring flew over from the row's old slot after a reorder.
+struct EasedValue<Content: View>: View {
+    let value: Double
+    var duration = 0.6
+    @ViewBuilder let content: (Double) -> Content
+    @State private var shown: Double?
+
+    var body: some View {
+        content(shown ?? value)
+            .onAppear { if shown == nil { shown = value } }
+            .onChange(of: value) { _, new in
+                withAnimation(.timingCurve(0.16, 0, 0, 1, duration: duration)) { shown = new }
+            }
+    }
+}
+
+/// The arc of a working task with no percentage: one 45° step forward per clock tick. It always turns forward
+/// (the old `% 8` angle spun a full turn backwards every eighth second), and a jump of more than one tick
+/// (the popover was closed, the row was re-created) snaps instead of spinning several turns.
+private struct SteppingArc: View {
+    let stroke: AngularGradient
+    let line: CGFloat
+    let tick: Int
+    @State private var angle: Double = -90
+    @State private var lastTick: Int?
+
+    var body: some View {
+        Circle().trim(from: 0, to: 0.28)
+            .stroke(stroke, style: StrokeStyle(lineWidth: line, lineCap: .round))
+            .rotationEffect(.degrees(angle))
+            .onChange(of: tick, initial: true) { _, t in
+                defer { lastTick = t }
+                guard let last = lastTick, t == last + 1 else { return }
+                withAnimation(.timingCurve(0.16, 0, 0, 1, duration: 0.9)) { angle += 45 }
+            }
     }
 }
 
@@ -619,6 +664,7 @@ final class WorkingOverlayController {
     static let stayMargin: CGFloat = 100
 
     private(set) var isShown = false
+    private var lastSort = TaskSort.current
     private var generation = 0
     private var shownSize: NSSize = .zero
 
@@ -654,6 +700,14 @@ final class WorkingOverlayController {
         Task.detached(priority: .utility) { SessionSearch.refresh() }
         itemHover.onChange = { [weak self] inside in if inside { self?.startPolling() } }
         observe()
+        // The sort picked on the dashboard orders this panel too.
+        NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.lastSort != TaskSort.current else { return }
+                self.lastSort = TaskSort.current
+                self.rebuildLines()
+            }
+        }
         monitor.onEvent = { [weak self] in self?.peek($0) }
         for name in [NSWindow.didMoveNotification, NSApplication.didChangeScreenParametersNotification] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
@@ -671,7 +725,12 @@ final class WorkingOverlayController {
             Task { @MainActor [weak self] in self?.observe() }
         }
         model.items = items
-        model.lines = TaskLine.lines(items, lookup: DesktopSessionDirectory.entry(forDesktopID:))
+        rebuildLines()
+    }
+
+    private func rebuildLines() {
+        let lines = TaskLine.lines(model.items, lookup: DesktopSessionDirectory.entry(forDesktopID:), sort: .current)
+        if lines != model.lines { model.lines = lines }
         render()
     }
 
@@ -714,12 +773,35 @@ final class WorkingOverlayController {
     }
 
     private func updateHoveredRow(_ p: NSPoint) {
-        guard let island = islandOnScreen, island.contains(p) else { if model.hoveredRow != nil { model.hoveredRow = nil }; return }
+        guard let island = islandOnScreen, island.contains(p), model.query.isEmpty else {
+            if model.hoveredRow != nil { model.hoveredRow = nil }
+            updatePeek(nil)
+            return
+        }
         let h = hosting.frame
         let local = CGPoint(x: p.x - (island.minX + h.minX), y: (island.minY + h.maxY) - p.y)   // top-left origin
         let ids = Set(model.lines.map(\.id))
         let hit = model.rowFrames.first { ids.contains($0.key) && $0.value.contains(local) }?.key
         if model.hoveredRow != hit { model.hoveredRow = hit }
+        updatePeek(hit)
+    }
+
+    private var peekDwell = PeekDwell()
+
+    /// The peek card beside the hovered session row (after a short rest on it).
+    private func updatePeek(_ hovered: String?) {
+        let session = hovered.flatMap { id in model.lines.first { $0.id == id } }.flatMap { line -> AgentRequest? in
+            if case .session(let r) = line.kind { return r } else { return nil }
+        }
+        guard let shown = peekDwell.step(session?.desktopID, now: Date()),
+              let line = model.lines.first(where: { $0.id == shown }), case .session(let r) = line.kind,
+              let frame = model.rowFrames[shown], let island = islandOnScreen, let panel else {
+            SessionPeekController.shared.hide(owner: .taskPanel)
+            return
+        }
+        let h = hosting.frame
+        let rect = NSRect(x: island.minX + h.minX + frame.minX, y: island.minY + h.maxY - frame.maxY, width: frame.width, height: frame.height)
+        SessionPeekController.shared.show(r, row: rect, host: panel, owner: .taskPanel)
     }
 
     func startPolling() {
@@ -930,6 +1012,8 @@ final class WorkingOverlayController {
 
     private func hide() {
         guard isShown, let panel else { return }
+        peekDwell.reset()
+        SessionPeekController.shared.hide(owner: .taskPanel)
         endSearch()
         isShown = false
         model.hoveredRow = nil
@@ -1004,12 +1088,15 @@ enum TaskPanelSnapshot {
 struct ProviderHeader: View {
     let provider: String
     let count: Int
+    /// The dashboard's sort control, on the first header only.
+    var sortMenu: AnyView? = nil
     var body: some View {
         HStack(spacing: 6) {
             Circle().fill(PacerStyle.brand(provider)).frame(width: 7, height: 7)
             Text(provider.uppercased()).font(.system(size: 10, weight: .heavy)).tracking(0.9).foregroundStyle(PacerStyle.brand(provider))
             Text("\(count)").font(.system(size: 10, weight: .semibold)).monospacedDigit().foregroundStyle(.secondary)
             Rectangle().fill(PacerStyle.brand(provider).opacity(0.25)).frame(height: 1)
+            if let sortMenu { sortMenu }
         }
         .padding(.horizontal, 4)
         .padding(.top, 4)

@@ -172,7 +172,7 @@ struct Sheen: View {
         .onChange(of: active, initial: true) { _, on in
             guard on else { return }
             x = -0.6
-            withAnimation(.timingCurve(0.2, 0.7, 0.2, 1, duration: 1.1).delay(delay)) { x = 1.25 }
+            withAnimation(.timingCurve(0.16, 0, 0, 1, duration: 1.1).delay(delay)) { x = 1.25 }
         }
     }
 }
@@ -189,7 +189,7 @@ private struct RiseIn: ViewModifier {
             .offset(y: up ? 0 : 10)
             .onChange(of: shown, initial: true) { _, on in
                 if on {
-                    withAnimation(.timingCurve(0.2, 0.8, 0.2, 1, duration: 0.36).delay(0.03 + Double(index) * 0.045)) { up = true }
+                    withAnimation(.timingCurve(0.16, 0, 0, 1, duration: 0.36).delay(0.03 + Double(index) * 0.045)) { up = true }
                 } else {
                     up = false
                 }

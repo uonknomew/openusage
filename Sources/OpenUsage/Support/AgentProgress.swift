@@ -263,8 +263,35 @@ struct AgentNode: Equatable, Identifiable {
     var children: [AgentNode] = []
 
     private var latest: Date { ([request?.updatedAt ?? .distantPast] + children.map(\.latest)).max()! }
+    private var started: Date { ([request?.startedAt ?? .distantPast] + children.map(\.started)).max()! }
+    private var progress: Int {
+        guard let r = request else { return children.map(\.progress).max() ?? -1 }
+        return r.phase == .done ? 100 : (r.percent ?? 0)
+    }
+    /// 0 waiting on you, 1 working, 2 finished; a group takes its most urgent child.
+    private var urgency: Int {
+        guard let r = request else { return children.map(\.urgency).min() ?? 3 }
+        switch r.phase { case .needsYou: return 0; case .working: return 1; case .done: return 2 }
+    }
 
-    static func tree(_ requests: [AgentRequest], lookup: (String) -> DesktopSessionDirectory.Entry?) -> [AgentNode] {
+    /// Whether `a` sorts before `b` (ties fall back to the id, so the order never flips between equal rows).
+    static func precedes(_ a: AgentNode, _ b: AgentNode, by sort: TaskSort) -> Bool {
+        switch sort {
+        case .recent: if a.latest != b.latest { return a.latest > b.latest }
+        case .started: if a.started != b.started { return a.started > b.started }
+        case .name:
+            let c = a.title.localizedCaseInsensitiveCompare(b.title)
+            if c != .orderedSame { return c == .orderedAscending }
+        case .progress: if a.progress != b.progress { return a.progress > b.progress }
+        case .needsYou:
+            if a.urgency != b.urgency { return a.urgency < b.urgency }
+            if a.latest != b.latest { return a.latest > b.latest }
+        }
+        return a.id < b.id
+    }
+
+    static func tree(_ requests: [AgentRequest], lookup: (String) -> DesktopSessionDirectory.Entry?,
+                     sort: TaskSort = .recent) -> [AgentNode] {
         var nodes: [String: AgentNode] = [:]
         var parentOf: [String: String] = [:]
         for r in requests where nodes[r.desktopID] == nil {
@@ -290,9 +317,27 @@ struct AgentNode: Equatable, Identifiable {
         }
         func build(_ id: String) -> AgentNode {
             var n = nodes[id]!
-            n.children = (childIDs[id] ?? []).map(build).sorted { ($0.latest, $1.id) > ($1.latest, $0.id) }
+            n.children = (childIDs[id] ?? []).map(build).sorted { precedes($0, $1, by: sort) }
             return n
         }
-        return roots.map(build).sorted { ($0.latest, $1.id) > ($1.latest, $0.id) }
+        return roots.map(build).sorted { precedes($0, $1, by: sort) }
+    }
+}
+
+/// How the task lists (dashboard and task panel) order sessions. Persisted; Recent activity is the default.
+enum TaskSort: String, CaseIterable, Identifiable {
+    case recent, started, name, progress, needsYou
+    var id: String { rawValue }
+    static let key = "agentProgress.sort"
+    static var current: TaskSort { TaskSort(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .recent }
+
+    var title: String {
+        switch self {
+        case .recent: "Recent activity"
+        case .started: "Started"
+        case .name: "Name"
+        case .progress: "Progress"
+        case .needsYou: "Needs you first"
+        }
     }
 }

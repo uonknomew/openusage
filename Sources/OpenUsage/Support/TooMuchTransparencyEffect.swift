@@ -48,7 +48,7 @@ private struct TooMuchTransparencyModifier: ViewModifier {
                 if isDrunk { DrunkOverlays().transition(.opacity).allowsHitTesting(false) }
             }
             .environment(\.popoverPartyMode, isParty)
-            .animation(.easeInOut(duration: 0.55), value: style)
+            .animation(.timingCurve(0.16, 0, 0, 1, duration: 0.55), value: style)
     }
 }
 

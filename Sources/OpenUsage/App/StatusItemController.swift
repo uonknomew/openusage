@@ -165,7 +165,50 @@ final class StatusItemController: NSObject {
             }
         }
 
+        scheduleTaskListSelfCheck()
+
         AppLog.info(.statusItem, "Status item ready (button: \(self.statusItem.button != nil), shortcut: \(KeyboardShortcuts.getShortcut(for: .togglePopover)?.description ?? "none"))")
+    }
+
+    /// Self-check: `OPENUSAGE_SNAPSHOT_TASKLIST=<seconds>` shows the dashboard (without the keyboard) 8 s after launch and
+    /// keeps it open that long, writing its window number to $TMPDIR/openusage-tasklist.txt so the task list can be
+    /// filmed from outside (pair with OPENUSAGE_DEMO_TASKS=1 for rows that reorder). With OPENUSAGE_SNAPSHOT_PEEK=1 the
+    /// first visible session row also shows its peek (dark, then light from +5 s), and the peek's window number is added.
+    private func scheduleTaskListSelfCheck() {
+        let env = ProcessInfo.processInfo.environment
+        guard let hold = env["OPENUSAGE_SNAPSHOT_TASKLIST"].flatMap(Double.init) else { return }
+        let peek = env["OPENUSAGE_SNAPSHOT_PEEK"] != nil
+        func at(_ t: Double, _ work: @escaping @MainActor () -> Void) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated(work) }
+        }
+        at(8) {
+            self.showPanel(takeKeyboard: false)
+            if peek { self.panel.appearance = NSAppearance(named: .darkAqua) }
+        }
+        at(10) {
+            var line = "popover=\(self.panel.windowNumber)"
+            if peek {
+                let rows = RowScreenFrames.dashboard.visibleRows()
+                let first = rows.filter { DashboardRowHover.shared.request($0.id) != nil }.min { $0.rect.maxY > $1.rect.maxY }
+                DashboardRowHover.shared.forcedPeek = first?.id
+                line += " peekRow=\(first?.id ?? "none") rows=\(rows.count)"
+            }
+            try? (line + "\n").write(toFile: NSTemporaryDirectory() + "openusage-tasklist.txt", atomically: true, encoding: .utf8)
+        }
+        at(10.5) {
+            let line = "peek=\(SessionPeekController.shared.windowNumber) visible=\(SessionPeekController.shared.isVisible)\n"
+            if let h = FileHandle(forWritingAtPath: NSTemporaryDirectory() + "openusage-tasklist.txt") {
+                h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close()
+            }
+        }
+        if peek {
+            at(15) { self.panel.appearance = NSAppearance(named: .aqua) }
+        }
+        at(8 + hold) {
+            DashboardRowHover.shared.forcedPeek = nil
+            self.panel.appearance = AppearanceSetting.current.nsAppearance
+            self.hidePanel()
+        }
     }
 
     private func snapshotWalk() {
@@ -366,6 +409,7 @@ final class StatusItemController: NSObject {
     }
 
     private func showPanel(takeKeyboard: Bool = true) {
+        AppLog.info(.statusItem, "showPanel (key=\(takeKeyboard))")
         guard let button = statusItem.button, let buttonWindow = button.window else {
             AppLog.error(.statusItem, "Cannot show panel: status item has no button")
             return
@@ -422,6 +466,7 @@ final class StatusItemController: NSObject {
     }
 
     private func hidePanel() {
+        AppLog.info(.statusItem, "hidePanel from: " + Thread.callStackSymbols.dropFirst().prefix(5).map { $0.split(separator: " ", omittingEmptySubsequences: true).dropFirst(3).prefix(1).joined() }.joined(separator: " < "))
         // The popover's SwiftUI tree survives `orderOut`, so a tooltip the cursor was resting on gets
         // no hover-exit and would orphan on screen — clear it here, the one chokepoint every close hits.
         // The Usage Trend hover popover is on the same survives-orderOut footing, so dismiss it too.

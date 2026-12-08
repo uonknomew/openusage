@@ -13,7 +13,9 @@ struct TaskPanelTests {
     @Test func nestsSubsessionsAndSubtasksWithoutPaging() {
         let many = (0..<9).map { req("s\($0)") }
         let child = req("child", parent: "s0", subtasks: [AgentSubtask(kind: .subagent, title: "Explore"), AgentSubtask(kind: .background, title: "Build")])
-        let lines = TaskLine.lines(many + [child], lookup: { _ in nil })
+        let all = TaskLine.lines(many + [child], lookup: { _ in nil })
+        #expect(all.first?.id == "header:Claude")
+        let lines = all.filter { !$0.id.hasPrefix("header:") }
         #expect(lines.count == 12)   // 9 sessions + 1 subsession + 2 things under it: all listed
         let i = lines.firstIndex { $0.id == "local_s0" }!
         #expect(lines[i + 1].id == "local_child" && lines[i + 1].depth == 1)
@@ -24,7 +26,7 @@ struct TaskPanelTests {
     @Test func parentWithNothingRunningIsAGroupLine() {
         let lines = TaskLine.lines([req("kid", parent: "boss")], lookup: { id in
             id == "local_boss" ? .init(desktopID: id, title: "Boss", archived: false, lastFocusedAt: nil) : nil
-        })
+        }).filter { !$0.id.hasPrefix("header:") }
         #expect(lines.count == 2)
         if case .group(let title, _) = lines[0].kind { #expect(title == "Boss") } else { Issue.record("not a group") }
         #expect(lines[1].depth == 1)

@@ -146,7 +146,7 @@ final class StatusItemController: NSObject {
         TaskPanelSnapshot.scheduleIfRequested(overlay)
         // Self-check: `OPENUSAGE_SNAPSHOT_POPOVER=1` shows the real dashboard 8 s after launch for 8 s, without taking
         // the keyboard, and writes its screen rectangle so it can be captured from outside.
-        if ProcessInfo.processInfo.environment["OPENUSAGE_SNAPSHOT_POPOVER"] != nil {
+        if TestHooks.env("OPENUSAGE_SNAPSHOT_POPOVER") != nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
                 guard let self else { return }
                 // The first open after launch builds the view tree (no motion); what the user sees every time after

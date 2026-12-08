@@ -986,7 +986,7 @@ final class WorkingOverlayController {
 @MainActor
 enum TaskPanelSnapshot {
     static func scheduleIfRequested(_ overlay: WorkingOverlayController) {
-        guard ProcessInfo.processInfo.environment["OPENUSAGE_SNAPSHOT_TASKPANEL"] != nil else { return }
+        guard TestHooks.env("OPENUSAGE_SNAPSHOT_TASKPANEL") != nil else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
             let first = overlay.model.items.first
             overlay.peek(first ?? AgentRequest(id: "", desktopID: "", promptID: "", title: "", project: "", percent: nil, phase: .done,

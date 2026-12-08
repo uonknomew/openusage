@@ -177,7 +177,7 @@ struct ProgressRing: View {
 @MainActor
 enum AgentProgressSnapshot {
     static func scheduleIfRequested() {
-        guard let path = ProcessInfo.processInfo.environment["OPENUSAGE_SNAPSHOT_AGENTS"] else { return }
+        guard let path = TestHooks.env("OPENUSAGE_SNAPSHOT_AGENTS") else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
             let view = AgentProgressCard()
                 .frame(width: 320 - 24)

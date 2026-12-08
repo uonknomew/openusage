@@ -247,7 +247,7 @@ struct WastedShareCardView: View {
 @MainActor
 enum WastedSubscriptionSnapshot {
     static func scheduleIfRequested(container: AppContainer) {
-        guard let prefix = ProcessInfo.processInfo.environment["OPENUSAGE_SNAPSHOT_WASTED"] else { return }
+        guard let prefix = TestHooks.env("OPENUSAGE_SNAPSHOT_WASTED") else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 20) {
             for scheme in [ColorScheme.light, .dark] {
                 let view = WastedSubscriptionCard(forceHeld: true)

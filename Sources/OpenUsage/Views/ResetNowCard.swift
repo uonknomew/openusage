@@ -181,7 +181,7 @@ struct ResetNowCard: View {
 @MainActor
 enum ResetNowSnapshot {
     static func scheduleIfRequested(container: AppContainer) {
-        guard let path = ProcessInfo.processInfo.environment["OPENUSAGE_SNAPSHOT_RESET"] else { return }
+        guard let path = TestHooks.env("OPENUSAGE_SNAPSHOT_RESET") else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 20) {
             let live = container.providers.compactMap { runtime -> ResetNowCard.Item? in
                 let id = runtime.provider.id

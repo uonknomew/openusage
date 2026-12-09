@@ -26,11 +26,19 @@ struct AgentProgressCard: View {
         let lines = flattened
         ZStack(alignment: .top) {
             Color.clear.frame(height: 0)
-            if !requests.isEmpty {
+            if !requests.isEmpty || !monitor.jobs.isEmpty {
                 // The clock only ticks while the popover is on screen.
                 TimelineView(.periodic(from: .now, by: shown ? 1 : 3600)) { context in
                     VStack(alignment: .leading, spacing: 3) {
                         wakeBar(now: context.date)
+                        if !monitor.jobs.isEmpty {
+                            BackgroundJobsHeader(count: monitor.runningJobs.count)
+                            ForEach(monitor.jobs) { job in
+                                // Press and hold to see it working; a plain click opens its session.
+                                HoldableJobRow(job: job, now: context.date, hovered: hover.hovered == "job:" + job.id)
+                                .background(ScreenFrameReader(id: "job:" + job.id))
+                            }
+                        }
                         ForEach(lines) { line in
                             if let header = line.header {
                                 ProviderHeader(provider: header.provider, count: header.count,
@@ -53,7 +61,7 @@ struct AgentProgressCard: View {
         // looked broken mid-move: translucent rows slid through each other, an incoming row faded in over the row
         // making room, and rings lagged behind their rows. Text updates in place (no crossfade); only a ring or bar
         // eases to its new value. Just the whole list appearing or going away fades.
-        .animation(Motion.move, value: requests.isEmpty)
+        .animation(Motion.move, value: requests.isEmpty && monitor.jobs.isEmpty)
         .onChange(of: shown, initial: true) { _, on in
             if on { hover.start() } else { hover.stop() }
         }

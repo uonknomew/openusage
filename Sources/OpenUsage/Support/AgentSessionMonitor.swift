@@ -114,6 +114,23 @@ final class AgentSessionMonitor {
     private static let dismissedKey = "agentProgress.dismissed"
 
     private(set) var requests: [AgentRequest] = []
+    /// Long jobs agents run in the background (renders, bakes, encodes), from `~/Claude/progress`.
+    private(set) var jobs: [BackgroundJob] = []
+    var runningJobs: [BackgroundJob] { jobs.filter { $0.state == .running } }
+    /// Each job's fraction done over time, one point per change (for the hold-to-see graph). Kept small.
+    @ObservationIgnored private(set) var jobHistory: [String: [(at: Date, fraction: Double)]] = [:]
+
+    private func recordJobHistory(_ jobs: [BackgroundJob]) {
+        for job in jobs {
+            guard let f = job.fraction else { continue }
+            var points = jobHistory[job.id] ?? []
+            if points.isEmpty, let started = job.started, started < job.updated { points.append((started, 0)) }
+            if points.last?.fraction != f { points.append((job.updated, f)) }
+            jobHistory[job.id] = Array(points.suffix(240))
+        }
+        let live = Set(jobs.map(\.id))
+        if jobHistory.keys.contains(where: { !live.contains($0) }) { jobHistory = jobHistory.filter { live.contains($0.key) } }
+    }
     var working: [AgentRequest] { requests.filter { $0.phase == .working } }
     /// Working or waiting on the user (a reply or an approval): what the menu-bar overlay lists.
     var active: [AgentRequest] { requests.filter { $0.phase != .done } }
@@ -146,9 +163,11 @@ final class AgentSessionMonitor {
                 let dismissed = Self.dismissed
                 let snapshot = await Task.detached(priority: .utility) {
                     (AgentProgressReader.current(dismissed: dismissed) + CodexProgressReader.current(dismissed: dismissed),
-                     DesktopSessionDirectory.mostRecentlyFocused()?.desktopID)
+                     DesktopSessionDirectory.mostRecentlyFocused()?.desktopID, BackgroundJobReader.current())
                 }.value
                 self?.apply(snapshot.0, onScreen: snapshot.1)
+                if self?.jobs != snapshot.2 { self?.jobs = snapshot.2 }
+                self?.recordJobHistory(snapshot.2)
                 try? await Task.sleep(for: .seconds(1))
             }
         }

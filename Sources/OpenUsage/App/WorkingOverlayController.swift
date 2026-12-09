@@ -7,7 +7,7 @@ import SwiftUI
 /// One line of the task panel: a session (with its ring), a session that only groups its subsessions, or something
 /// running under a session (a subagent or a background task).
 struct TaskLine: Identifiable, Equatable {
-    enum Kind: Equatable { case session(AgentRequest), group(title: String, desktopID: String), subtask(AgentSubtask), header(provider: String, count: Int) }
+    enum Kind: Equatable { case session(AgentRequest), group(title: String, desktopID: String), subtask(AgentSubtask), header(provider: String, count: Int), jobsHeader(count: Int), job(BackgroundJob) }
     let id: String
     let depth: Int
     let kind: Kind
@@ -15,7 +15,7 @@ struct TaskLine: Identifiable, Equatable {
     /// The session tree in display order: every session, the sessions it started under it, and under each its running
     /// subagents and background tasks. Nothing is paged away.
     static func lines(_ requests: [AgentRequest], lookup: (String) -> DesktopSessionDirectory.Entry?,
-                      sort: TaskSort = .recent) -> [TaskLine] {
+                      sort: TaskSort = .recent, jobs: [BackgroundJob] = []) -> [TaskLine] {
         func walk(_ n: AgentNode, _ depth: Int) -> [TaskLine] {
             var out: [TaskLine] = []
             if let r = n.request {
@@ -31,6 +31,10 @@ struct TaskLine: Identifiable, Equatable {
         // Claude first, then Codex, each under its own header.
         let roots = AgentNode.tree(requests, lookup: lookup, sort: sort)
         var out: [TaskLine] = []
+        if !jobs.isEmpty {
+            out.append(TaskLine(id: "header:jobs", depth: 0, kind: .jobsHeader(count: jobs.filter { $0.state == .running }.count)))
+            out += jobs.map { TaskLine(id: "job:" + $0.id, depth: 0, kind: .job($0)) }
+        }
         for provider in ["Claude", "Codex"] {
             let group = roots.filter { PacerStyle.provider(of: $0.id) == provider }
             guard !group.isEmpty else { continue }
@@ -46,6 +50,7 @@ struct TaskLine: Identifiable, Equatable {
 @Observable
 final class TaskPanelModel {
     var items: [AgentRequest] = []
+    var jobs: [BackgroundJob] = []
     var lines: [TaskLine] = []
     /// The row under the cursor, worked out by the controller from the cursor position (SwiftUI hover is unreliable
     /// in a panel that never becomes key).
@@ -253,6 +258,18 @@ struct TaskPanelView: View {
 
     @ViewBuilder
     private func row(_ line: TaskLine, now: Date) -> some View {
+        if case .job(let job) = line.kind {
+            // Press and hold to see it working; a plain click opens its session.
+            HoldableJobRow(job: job, now: now, hovered: model.hoveredRow == line.id, onDarkPanel: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("taskPanel")) } action: { model.rowFrames[line.id] = $0 }
+        } else {
+            plainRow(line, now: now)
+        }
+    }
+
+    @ViewBuilder
+    private func plainRow(_ line: TaskLine, now: Date) -> some View {
         let hovered = model.hoveredRow == line.id
         let lit = model.highlighted == line.id
         Button { onOpen(line) } label: {
@@ -261,6 +278,10 @@ struct TaskPanelView: View {
                 case .session(let r): SessionCard(r: r, child: line.depth > 0, now: now, hovered: hovered, lit: lit)
                 case .header(let provider, let count):
                     ProviderHeader(provider: provider, count: count)
+                case .jobsHeader(let count):
+                    BackgroundJobsHeader(count: count)
+                case .job(let job):
+                    BackgroundJobRow(job: job, now: now, hovered: hovered, onDarkPanel: true)  // drawn by row(_:now:)
                 case .group(let title, _):
                     HStack(spacing: 6) {
                         Image(systemName: "square.stack.3d.up.fill").font(.system(size: 9.5)).foregroundStyle(Color(white: 0.5))
@@ -721,15 +742,16 @@ final class WorkingOverlayController {
     }
 
     private func observe() {
-        let items = withObservationTracking { monitor.requests } onChange: { [weak self] in
+        let (items, jobs) = withObservationTracking { (monitor.requests, monitor.jobs) } onChange: { [weak self] in
             Task { @MainActor [weak self] in self?.observe() }
         }
         model.items = items
+        model.jobs = jobs
         rebuildLines()
     }
 
     private func rebuildLines() {
-        let lines = TaskLine.lines(model.items, lookup: DesktopSessionDirectory.entry(forDesktopID:), sort: .current)
+        let lines = TaskLine.lines(model.items, lookup: DesktopSessionDirectory.entry(forDesktopID:), sort: .current, jobs: model.jobs)
         if lines != model.lines { model.lines = lines }
         render()
     }
@@ -886,6 +908,8 @@ final class WorkingOverlayController {
             openSession(request.desktopID)
             if request.phase == .done { monitor.dismissNow(request) }
         case .group(_, let desktopID): openSession(desktopID)
+        case .job(let job): job.openSession()
+        case .jobsHeader: break
         case .subtask, .header:
             // A subagent or background task belongs to the session above it.
             let owner = String(line.id.split(separator: "#").first ?? "")

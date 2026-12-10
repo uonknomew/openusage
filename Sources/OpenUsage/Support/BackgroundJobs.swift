@@ -68,7 +68,8 @@ struct BackgroundJob: Identifiable, Equatable {
 
     /// Opens the session that runs the job in the Claude app, when the job named it.
     func openSession() {
-        guard let id = sessionID, id.hasPrefix("local_"), let url = URL(string: "claude://claude.ai/epitaxy/\(id)") else { return }
+        guard let id = sessionID.flatMap(DesktopSessionDirectory.desktopID(matching:)),
+              let url = URL(string: "claude://claude.ai/epitaxy/\(id)") else { return }
         NSWorkspace.shared.open(url)
     }
 }

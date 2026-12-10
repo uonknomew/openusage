@@ -116,5 +116,8 @@ struct AgentSessionMonitorTests {
         DesktopSessionDirectory.invalidate()
         #expect(DesktopSessionDirectory.entry(forCLISession: "cli-1")?.lastFocusedAt == Date(timeIntervalSince1970: 2_000))
         #expect(DesktopSessionDirectory.mostRecentlyFocused()?.desktopID == "local_1")
+        // Jobs may name the app's id or the CLI session id; only a session the app has gets opened.
+        for id in ["local_1", "cli-1", "local_cli-1"] { #expect(DesktopSessionDirectory.desktopID(matching: id) == "local_1") }
+        #expect(DesktopSessionDirectory.desktopID(matching: "local_gone") == nil)
     }
 }

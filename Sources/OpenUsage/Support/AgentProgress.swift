@@ -98,6 +98,14 @@ enum DesktopSessionDirectory {
         return cache.values.first { $0.desktopID == id }
     }
 
+    /// The Claude app's id for whatever a job or tool wrote down: the app's own `local_…` id, or the CLI session id
+    /// with or without that prefix (what an agent can read about itself). Nil when the app has no such session, so
+    /// nothing opens a page that does not exist.
+    static func desktopID(matching id: String) -> String? {
+        if entry(forDesktopID: id) != nil { return id }
+        return entry(forCLISession: id.hasPrefix("local_") ? String(id.dropFirst(6)) : id)?.desktopID
+    }
+
     /// The desktop session most recently brought into view, i.e. the one on screen in the Claude window right now.
     static func mostRecentlyFocused() -> Entry? {
         lock.lock(); defer { lock.unlock() }

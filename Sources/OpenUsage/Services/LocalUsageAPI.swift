@@ -36,7 +36,7 @@ enum LocalUsageAPI {
     }
 
     static func respond(method: String, path: String, state: State) -> Response {
-        // Preflight support: OPTIONS anywhere is 204 + the CORS headers the server always sends.
+        // OPTIONS anywhere is 204. No CORS headers are sent, so a browser preflight still fails.
         if method == "OPTIONS" {
             return Response(status: 204, body: nil)
         }

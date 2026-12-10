@@ -7,7 +7,7 @@ import Network
 /// connection gets `503 {"error":"server_busy"}` immediately.
 @MainActor
 final class LocalUsageServer {
-    static let port: UInt16 = 6736
+    nonisolated static let port: UInt16 = 6736
     private static let maxConcurrentConnections = 16
     private static let headLimit = 8192
 
@@ -89,6 +89,9 @@ final class LocalUsageServer {
         let (method, path) = Self.parseRequestLine(head)
         // Path is secret-free (the loopback API serves only normalized usage); Debug-only.
         AppLog.debug(.localAPI, "\(method) \(path)")
+        guard Self.isAllowedHost(head) else {
+            return LocalUsageAPI.Response(status: 403, body: Data(#"{"error":"forbidden_host"}"#.utf8))
+        }
         return LocalUsageAPI.respond(method: method, path: path, state: state())
     }
 
@@ -107,6 +110,17 @@ final class LocalUsageServer {
         return (method, path)
     }
 
+    /// A web page can only reach this server under another name (DNS rebinding) or without CORS headers,
+    /// so exactly one `Host` naming the loopback listener is required.
+    nonisolated static func isAllowedHost(_ head: String) -> Bool {
+        let hosts = head.components(separatedBy: "\r\n").dropFirst().compactMap { line -> String? in
+            let field = line.split(separator: ":", maxSplits: 1)
+            guard field.count == 2, field[0].lowercased() == "host" else { return nil }
+            return field[1].trimmingCharacters(in: .whitespaces).lowercased()
+        }
+        return hosts == ["127.0.0.1:\(port)"] || hosts == ["localhost:\(port)"]
+    }
+
     private func finish(_ connection: NWConnection, with response: LocalUsageAPI.Response?) {
         activeConnections -= 1
         if let response {
@@ -120,15 +134,13 @@ final class LocalUsageServer {
         let reason: String = switch response.status {
         case 200: "OK"
         case 204: "No Content"
+        case 403: "Forbidden"
         case 404: "Not Found"
         case 405: "Method Not Allowed"
         case 503: "Service Unavailable"
         default: "OK"
         }
         var head = "HTTP/1.1 \(response.status) \(reason)\r\n"
-        head += "Access-Control-Allow-Origin: *\r\n"
-        head += "Access-Control-Allow-Methods: GET, OPTIONS\r\n"
-        head += "Access-Control-Allow-Headers: Content-Type\r\n"
         head += "Connection: close\r\n"
         if let body = response.body {
             head += "Content-Type: application/json\r\n"

@@ -183,11 +183,11 @@ The in-app model breakdown shown when hovering spend rows is not included in thi
 
 Codes: `provider_not_found`, `not_found`, `method_not_allowed`, `server_busy`.
 
-## CORS and privacy
+## Browsers and privacy
 
-All responses include permissive CORS headers (`Access-Control-Allow-Origin: *`, methods `GET, OPTIONS`). `OPTIONS` requests return **204** for preflight.
+No CORS headers are sent, so a web page cannot read the responses. The `Host` header must be `127.0.0.1:6736` or `localhost:6736` (what ordinary HTTP clients send for those URLs); anything else gets **403** `forbidden_host`.
 
-The server only listens on the loopback interface (`127.0.0.1`), so it is not reachable from other machines on your network. Because the CORS header is permissive, though, a web page open in your browser can read your usage snapshots from this API while the app is running. The data exposed is the same usage numbers shown in the menu bar — no credentials or tokens are ever served. This matches the original app's behavior so existing integrations keep working.
+The server only listens on the loopback interface (`127.0.0.1`), so it is not reachable from other machines on your network. Local programs can read the usage snapshots; the data is the same usage numbers shown in the menu bar — no credentials or tokens are ever served.
 
 ## Caching behavior
 

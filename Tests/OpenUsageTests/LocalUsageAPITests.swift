@@ -159,6 +159,16 @@ final class LocalUsageServerRequestLineTests: XCTestCase {
         XCTAssertEqual(path, "/")
     }
 
+    func testOnlyLoopbackHostNamesAreAllowed() {
+        for host in ["127.0.0.1:6736", "localhost:6736"] {
+            XCTAssertTrue(LocalUsageServer.isAllowedHost("GET /v1/usage HTTP/1.1\r\nHost: \(host)"))
+        }
+        for head in ["GET / HTTP/1.1", "GET / HTTP/1.1\r\nHost: evil.example:6736",
+                     "GET / HTTP/1.1\r\nHost: localhost:6736\r\nHost: evil.example"] {
+            XCTAssertFalse(LocalUsageServer.isAllowedHost(head))
+        }
+    }
+
     func testRequestLineWithoutPathDefaultsPath() {
         let (method, path) = LocalUsageServer.parseRequestLine("GET\r\n")
         XCTAssertEqual(method, "GET")

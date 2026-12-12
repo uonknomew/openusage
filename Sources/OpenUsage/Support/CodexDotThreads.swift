@@ -1,0 +1,113 @@
+import Foundation
+
+/// Tasks a ChatGPT dot starts on this Mac (`thread_source: cloud_threads.create`). Codex runs no start/stop hooks
+/// for them, so their turns are read from the session files themselves. The dot's own chat lives in the cloud and
+/// leaves nothing here; only the work it hands to this Mac can be shown.
+enum CodexDotThreads {
+    nonisolated(unsafe) static var home = URL(fileURLWithPath: NSHomeDirectory() + "/.codex")
+    static let source = "cloud_threads.create"
+
+    private struct File {
+        var offset: UInt64 = 0
+        var id: String?          // nil: not a dot thread
+        var thread = CodexProgressReader.Thread()
+    }
+    nonisolated(unsafe) private static var files: [String: File] = [:]
+    nonisolated(unsafe) private static var names: (size: UInt64, byID: [String: String]) = (0, [:])
+    private static let lock = NSLock()
+
+    static func threads(now: Date = Date()) -> [String: CodexProgressReader.Thread] {
+        lock.withLock {
+            var out: [String: CodexProgressReader.Thread] = [:]
+            for (url, size, modified) in recentFiles(now: now) {
+                var file = files[url.path] ?? File()
+                if file.offset == 0 || size > file.offset { read(url, into: &file) }
+                files[url.path] = file
+                guard let id = file.id, !file.thread.turn.isEmpty else { continue }
+                var thread = file.thread
+                thread.last = modified.timeIntervalSince1970
+                thread.title = name(of: id)
+                out[id] = thread
+            }
+            return out
+        }
+    }
+
+    /// Session files written in the last three hours, from the folders of the past week (a file stays in the
+    /// folder of the day its thread was created).
+    private static func recentFiles(now: Date) -> [(URL, UInt64, Date)] {
+        var out: [(URL, UInt64, Date)] = []
+        for back in 0..<7 {
+            let day = now.addingTimeInterval(-Double(back) * 86_400)
+            let d = Calendar.current.dateComponents([.year, .month, .day], from: day)
+            let folder = home.appendingPathComponent(String(format: "sessions/%04d/%02d/%02d", d.year!, d.month!, d.day!))
+            for url in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+            where url.pathExtension == "jsonl" {
+                guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+                      let modified = attrs[.modificationDate] as? Date, now.timeIntervalSince(modified) < 3 * 3600,
+                      let size = (attrs[.size] as? NSNumber)?.uint64Value else { continue }
+                out.append((url, size, modified))
+            }
+        }
+        return out
+    }
+
+    /// Reads what was appended since last time, up to the last complete line.
+    private static func read(_ url: URL, into file: inout File) {
+        if file.offset > 0 && file.id == nil { return }
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return }
+        defer { try? handle.close() }
+        try? handle.seek(toOffset: file.offset)
+        guard let data = try? handle.readToEnd(), let end = data.lastIndex(of: UInt8(ascii: "\n")) else { return }
+        let first = file.offset == 0
+        file.offset += UInt64(end - data.startIndex + 1)
+        let lines = data[..<end].split(separator: UInt8(ascii: "\n"))
+        if first {
+            guard let line = lines.first, let meta = payload(line), meta["thread_source"] as? String == source,
+                  let id = meta["id"] as? String else { return }
+            file.id = id
+            file.thread.transcript = url.path
+        }
+        let marks = ["\"task_started\"", "\"task_complete\"", "\"turn_aborted\""].map { Data($0.utf8) }
+        for line in lines where line.prefix(200).range(of: Data("\"event_msg\"".utf8)) != nil
+            && marks.contains(where: { line.prefix(300).range(of: $0) != nil }) {
+            guard let row = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+                  let body = row["payload"] as? [String: Any], let type = body["type"] as? String else { continue }
+            if type == "task_started" {
+                let at = (row["timestamp"] as? String).flatMap(OpenUsageISO8601.date(from:))?.timeIntervalSince1970 ?? 0
+                let turn = (body["turn_id"] as? String) ?? ((body["turn_attribution"] as? [String: Any])?["turn_id"] as? String)
+                file.thread.turn = turn ?? "\(at)"
+                file.thread.start = at
+                file.thread.done = false
+            } else {
+                file.thread.done = true
+            }
+        }
+    }
+
+    private static func payload(_ line: Data) -> [String: Any]? {
+        (try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any])?["payload"] as? [String: Any]
+    }
+
+    /// The name ChatGPT gave the thread, from `session_index.jsonl` (the newest entry wins).
+    private static func name(of id: String) -> String? {
+        let url = home.appendingPathComponent("session_index.jsonl")
+        let size = ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.uint64Value ?? 0
+        if size != names.size {
+            var byID: [String: String] = [:]
+            for line in ((try? Data(contentsOf: url)) ?? Data()).split(separator: UInt8(ascii: "\n")) {
+                guard let row = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+                      let key = row["id"] as? String, let name = row["thread_name"] as? String, !name.isEmpty else { continue }
+                byID[key] = name
+            }
+            names = (size, byID)
+        }
+        return names.byID[id]
+    }
+
+    /// Hook threads plus dot threads; for one known to both, the later turn wins.
+    static func merged(_ hooks: [String: CodexProgressReader.Thread],
+                       with dot: [String: CodexProgressReader.Thread]) -> [String: CodexProgressReader.Thread] {
+        hooks.merging(dot) { hook, own in hook.turn.isEmpty || own.start > hook.start + 5 ? own : hook }
+    }
+}

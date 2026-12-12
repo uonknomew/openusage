@@ -8,6 +8,7 @@ enum CodexProgressReader {
     static let appBundleID = "com.openai.codex"
     /// Rows that are a ChatGPT dot's: they open the same app but sit under their own "Dot" header.
     static let dotPrefix = "codex:dot:"
+    static let dotAgentID = dotPrefix + "agent"
     nonisolated(unsafe) static var file = URL(fileURLWithPath: NSHomeDirectory() + "/.codex/pacer/hooks/events.jsonl")
 
     struct Thread { var turn = ""; var start = 0.0; var last = 0.0; var done = true; var agents = 0
@@ -26,7 +27,7 @@ enum CodexProgressReader {
 
     /// The dot itself, while it is acting on this Mac.
     static func dotRequest(since: Date, now: Date) -> AgentRequest {
-        AgentRequest(id: "dot", desktopID: dotPrefix + "agent", promptID: "\(Int(since.timeIntervalSince1970))",
+        AgentRequest(id: "dot", desktopID: dotAgentID, promptID: "\(Int(since.timeIntervalSince1970))",
                      title: "Your dot", project: "", percent: nil, phase: .working, updatedAt: now, startedAt: since,
                      remaining: nil, detail: "Working on this Mac", subtasks: [])
     }
@@ -81,7 +82,7 @@ enum CodexProgressReader {
             // A finished turn stays half an hour (nothing tells us it was looked at); a silent "working" one is abandoned after 3 h.
             if t.done { if age > 30 * 60 || dismissed.contains(id + "/" + t.turn) { continue } } else if age > 3 * 3600 { continue }
             let subtasks = t.done ? [] : (0..<t.agents).map { _ in AgentSubtask(kind: .subagent, title: "Subagent") }
-            out.append(AgentRequest(id: id, desktopID: (t.dot ? dotPrefix : prefix) + id, promptID: t.turn, title: t.title ?? projectName(id, t).map { "Codex · " + $0 } ?? "Codex", project: projectName(id, t) ?? "", percent: t.done ? 100 : nil,
+            out.append(AgentRequest(id: id, desktopID: (t.dot ? dotPrefix : prefix) + id, promptID: t.turn, title: t.title ?? CodexDotThreads.title(of: id) ?? projectName(id, t).map { "Codex · " + $0 } ?? "Codex", project: projectName(id, t) ?? "", percent: t.done ? 100 : nil,
                                     phase: t.done ? .done : .working, updatedAt: Date(timeIntervalSince1970: t.last),
                                     startedAt: Date(timeIntervalSince1970: t.start), remaining: nil,
                                     detail: t.done ? "Done" : "Working", subtasks: subtasks))

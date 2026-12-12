@@ -39,5 +39,18 @@ struct CodexDotThreadsTests {
         // A permission request alone leaves a hook entry with no turn: the session file wins.
         let merged = CodexDotThreads.merged(["dot": CodexProgressReader.Thread()], with: threads)
         #expect(merged["dot"]?.turn == "t1")
+
+        // A follow-up typed into the thread fires hooks; the row keeps the dot's name for it.
+        var typed = CodexProgressReader.Thread()
+        typed.turn = "t2"; typed.start = 4e9; typed.done = false
+        let later = CodexDotThreads.merged(["dot": typed], with: threads)["dot"]
+        #expect(later?.turn == "t2" && later?.done == false && later?.dot == true && later?.title == "Final cuts")
+
+        func item(_ json: String) -> Data { Data(#"{"type":"response_item","payload":\#(json)}"#.utf8) }
+        var info = SessionPeekInfo()
+        CodexPeekReader.parse([item(##"{"type":"reasoning","summary":[{"text":"**Waiting for render**"}]}"##),
+                               item(##"{"type":"message","role":"assistant","content":[{"text":"Masks done."}]}"##),
+                               item(##"{"type":"message","role":"user","content":[{"text":"finish"}]}"##)], into: &info)
+        #expect(info.step == "Waiting for render" && info.reply == "Masks done." && info.prompt == "finish")
     }
 }

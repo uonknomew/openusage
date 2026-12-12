@@ -11,6 +11,9 @@ enum DotActivity {
         var cpu: [Int32: Double]?   // processes under the server at the last look
         var since: Date?
         var last: Date?
+        var running = ""                // the last thing seen working under the server
+        var call: (tool: String, at: Date)? = nil
+        static func == (a: State, b: State) -> Bool { a.cpu == b.cpu && a.since == b.since && a.last == b.last }
         mutating func note(_ at: Date) {
             if let last, at <= last { return }
             if last.map({ at.timeIntervalSince($0) >= window }) ?? true { since = at }
@@ -27,10 +30,12 @@ enum DotActivity {
         lock.withLock {
             if now.timeIntervalSince(sampled) >= 5 {
                 sampled = now
-                let tree = serverTree(ps())
-                if active(tree, after: state.cpu) { state.note(now) }
+                let list = ps()
+                let tree = serverTree(list)
+                let busy = busy(tree, after: state.cpu)
+                if !busy.isEmpty { state.note(now); state.running = label(busy, in: list) }
                 state.cpu = tree
-                if let call = lastRemoteCall(now: now) { state.note(call) }
+                if let call = lastRemoteCall(now: now) { state.note(call.at); state.call = call }
             }
             guard let last = state.last, now.timeIntervalSince(last) < window else { return nil }
             return state.since
@@ -70,37 +75,70 @@ enum DotActivity {
         return out
     }
 
-    /// A new process under the server, one that used CPU, or the server itself doing more than idling.
-    static func active(_ now: [Int32: Double], after before: [Int32: Double]?) -> Bool {
-        guard let before else { return false }
-        return now.contains { pid, cpu in
-            guard let old = before[pid] else { return pid > 0 }
-            return cpu - old >= (pid < 0 ? 0.2 : 0.05)
+    /// New processes under the server, ones that used CPU, or the server itself doing more than idling.
+    static func busy(_ now: [Int32: Double], after before: [Int32: Double]?) -> [Int32] {
+        guard let before else { return [] }
+        return now.compactMap { pid, cpu in
+            guard let old = before[pid] else { return pid > 0 ? pid : nil }
+            return cpu - old >= (pid < 0 ? 0.2 : 0.05) ? pid : nil
         }
     }
 
-    private static func lastRemoteCall(now: Date) -> Date? {
+    /// What those processes are, in words.
+    static func label(_ pids: [Int32], in ps: String) -> String {
+        var commands: [String] = []
+        for line in ps.split(separator: "\n") {
+            let f = line.split(separator: " ", maxSplits: 3, omittingEmptySubsequences: true)
+            if f.count == 4, let pid = Int32(f[0]), pids.contains(pid) { commands.append(String(f[3])) }
+        }
+        if commands.contains(where: { $0.contains("cua_node") }) { return "Using the computer or browser" }
+        if let c = commands.first { return "Running " + SessionPeekReader.clean(c, limit: 90) }
+        return "Running a command"
+    }
+
+    /// The latest thing seen, for the dot's hover card.
+    static func doing() -> String? {
+        lock.withLock {
+            let clock = DateFormatter()
+            clock.dateFormat = "HH:mm"
+            var parts: [String] = []
+            if !state.running.isEmpty { parts.append(state.running) }
+            if let call = state.call {
+                let what = ["read_thread": "Checked on a task", "create_thread": "Started a task", "send_message_to_thread": "Messaged a task",
+                            "list_threads": "Looked over your tasks"][call.tool] ?? "Used " + call.tool.replacingOccurrences(of: "_", with: " ")
+                parts.append("\(what) at \(clock.string(from: call.at))")
+            }
+            return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        }
+    }
+
+    private static func lastRemoteCall(now: Date) -> (tool: String, at: Date)? {
         let logs = URL(fileURLWithPath: NSHomeDirectory() + "/Library/Logs/com.openai.codex")
         var utc = Calendar(identifier: .gregorian)
         utc.timeZone = TimeZone(identifier: "UTC")!
         let d = utc.dateComponents([.year, .month, .day], from: now)
         let folder = logs.appendingPathComponent(String(format: "%04d/%02d/%02d", d.year!, d.month!, d.day!))
-        var latest: Date?
+        var latest: (tool: String, at: Date)?
         for url in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
             guard let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
                   now.timeIntervalSince(modified) < window, let handle = try? FileHandle(forReadingFrom: url) else { continue }
             defer { try? handle.close() }
             let size = (try? handle.seekToEnd()) ?? 0
             try? handle.seek(toOffset: size > 262_144 ? size - 262_144 : 0)
-            if let data = try? handle.readToEnd(), let at = lastRemoteCall(in: data), at > (latest ?? .distantPast) { latest = at }
+            if let data = try? handle.readToEnd(), let call = lastRemoteCall(in: data), call.at > (latest?.at ?? .distantPast) { latest = call }
         }
         return latest
     }
 
-    static func lastRemoteCall(in log: Data) -> Date? {
+    static func lastRemoteCall(in log: Data) -> (tool: String, at: Date)? {
         guard let hit = log.range(of: Data("isRemoteHost=true".utf8), options: .backwards) else { return nil }
         let start = log[..<hit.lowerBound].lastIndex(of: UInt8(ascii: "\n")).map { $0 + 1 } ?? log.startIndex
-        let stamp = log[start..<hit.lowerBound].prefix { $0 != UInt8(ascii: " ") }
-        return OpenUsageISO8601.date(from: String(decoding: stamp, as: UTF8.self))
+        let end = log[hit.upperBound...].firstIndex(of: UInt8(ascii: "\n")) ?? log.endIndex
+        let fields = String(decoding: log[start..<end], as: UTF8.self).split(separator: " ")
+        guard let stamp = fields.first, let at = OpenUsageISO8601.date(from: String(stamp)) else { return nil }
+        // The tool's name is on the call's "started" lines, not on every line: take the newest one there is.
+        let named = String(decoding: log, as: UTF8.self).split(separator: "\n").last { $0.contains("isRemoteHost=true") && $0.contains(" tool=") }
+        let tool = named?.split(separator: " ").first { $0.hasPrefix("tool=") }.map { String($0.dropFirst(5)) } ?? "an app tool"
+        return (tool, at)
     }
 }

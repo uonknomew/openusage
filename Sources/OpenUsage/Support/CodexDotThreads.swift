@@ -33,9 +33,15 @@ enum CodexDotThreads {
         }
     }
 
+    static func sessionFile(of id: String) -> URL? {
+        recentFiles(now: Date(), within: 7 * 86_400).first { $0.0.lastPathComponent.contains(id) }?.0
+    }
+
+    static func title(of id: String) -> String? { lock.withLock { name(of: id) } }
+
     /// Session files written in the last three hours, from the folders of the past week (a file stays in the
     /// folder of the day its thread was created).
-    private static func recentFiles(now: Date) -> [(URL, UInt64, Date)] {
+    private static func recentFiles(now: Date, within: TimeInterval = 3 * 3600) -> [(URL, UInt64, Date)] {
         var out: [(URL, UInt64, Date)] = []
         for back in 0..<7 {
             let day = now.addingTimeInterval(-Double(back) * 86_400)
@@ -44,7 +50,7 @@ enum CodexDotThreads {
             for url in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
             where url.pathExtension == "jsonl" {
                 guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-                      let modified = attrs[.modificationDate] as? Date, now.timeIntervalSince(modified) < 3 * 3600,
+                      let modified = attrs[.modificationDate] as? Date, now.timeIntervalSince(modified) < within,
                       let size = (attrs[.size] as? NSNumber)?.uint64Value else { continue }
                 out.append((url, size, modified))
             }
@@ -109,6 +115,15 @@ enum CodexDotThreads {
     /// Hook threads plus dot threads; for one known to both, the later turn wins.
     static func merged(_ hooks: [String: CodexProgressReader.Thread],
                        with dot: [String: CodexProgressReader.Thread]) -> [String: CodexProgressReader.Thread] {
-        hooks.merging(dot) { hook, own in hook.turn.isEmpty || own.start > hook.start + 5 ? own : hook }
+        hooks.merging(dot) { hook, own in
+            // The later turn says what is happening; the name and the "dot" mark always come from its session file.
+            var t = hook.turn.isEmpty || own.start > hook.start + 5 ? own : hook
+            t.done = hook.turn.isEmpty || own.start > hook.start + 5 ? own.done : hook.done || (own.done && own.start >= hook.start - 5)
+            t.last = max(hook.last, own.last)
+            t.title = own.title
+            t.transcript = own.transcript ?? hook.transcript
+            t.dot = true
+            return t
+        }
     }
 }

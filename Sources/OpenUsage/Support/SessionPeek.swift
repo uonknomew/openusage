@@ -118,6 +118,10 @@ struct SessionPeekInfo: Equatable {
     var reply: String = ""
     /// The latest tool call of the current turn, e.g. "Bash · Build and run the tests".
     var step: String = ""
+    var replyName = "Claude"
+    /// Labelled lines for a card that is not one transcript (the dot's own).
+    struct Note: Equatable { var label: String; var text: String; var lines: Int }
+    var notes: [Note] = []
 }
 
 /// Reads the tail of a Claude Code transcript (`~/.claude/projects/*/<session>.jsonl`) for the peek: your last
@@ -210,6 +214,7 @@ enum SessionPeekReader {
     static func clean(_ s: String, limit: Int) -> String {
         var t = s.replacingOccurrences(of: "```[a-zA-Z]*", with: " ", options: .regularExpression)
         t = t.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")
+        t = t.replacingOccurrences(of: #"\[([^\]]*)\]\((<[^>]*>|[^)\s]*)\)"#, with: "$1", options: .regularExpression)   // links: keep the words
         t = t.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
         return t.count > limit ? String(t.prefix(limit)).trimmingCharacters(in: .whitespaces) + "…" : t
     }
@@ -314,12 +319,13 @@ final class SessionPeekController {
     /// Re-reads the transcript tail at most every 1.5 s while shown, off the main thread.
     private func refreshInfo(_ request: AgentRequest) {
         guard !refreshing, Date().timeIntervalSince(lastRefresh) > 1.5 else { return }
-        guard !request.desktopID.hasPrefix(CodexProgressReader.prefix) else { model.info = SessionPeekInfo(); return }
         refreshing = true
         lastRefresh = Date()
         let sid = request.id, desktopID = request.desktopID
         Task.detached(priority: .userInitiated) {
-            let info = SessionPeekReader.info(for: sid) ?? SessionPeekInfo()
+            let info = desktopID.hasPrefix(CodexProgressReader.prefix)
+                ? CodexPeekReader.info(id: sid, desktopID: desktopID)
+                : SessionPeekReader.info(for: sid) ?? SessionPeekInfo()
             await MainActor.run {
                 let me = SessionPeekController.shared
                 me.refreshing = false
@@ -494,13 +500,14 @@ struct PeekCard: View {
             }
             if let info {
                 // Only when it says more than the status line already does (what the command or file is).
-                if r.phase == .working, info.step.contains(" · ") {
+                if r.phase == .working, info.step.contains(" · ") || (info.replyName == "Codex" && !info.step.isEmpty) {
                     section("Now", info.step, lines: 2)
                 }
                 if !info.prompt.isEmpty { section("You asked", info.prompt, lines: 3) }
-                if !info.reply.isEmpty { section("Claude", info.reply, lines: 5) }
-                if info.prompt.isEmpty && info.reply.isEmpty && info.step.isEmpty {
-                    Text("Nothing readable in this session's transcript yet").font(.system(size: 11)).foregroundStyle(.secondary)
+                if !info.reply.isEmpty { section(info.replyName, info.reply, lines: 5) }
+                ForEach(Array(info.notes.enumerated()), id: \.offset) { section($0.element.label, $0.element.text, lines: $0.element.lines) }
+                if info.prompt.isEmpty && info.reply.isEmpty && info.step.isEmpty && info.notes.isEmpty {
+                    Text("Just started, nothing to show yet").font(.system(size: 11)).foregroundStyle(.secondary)
                 }
             } else {
                 Text("Reading the session…").font(.system(size: 11)).foregroundStyle(.secondary)

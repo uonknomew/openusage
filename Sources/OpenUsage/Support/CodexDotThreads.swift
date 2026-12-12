@@ -67,6 +67,7 @@ enum CodexDotThreads {
                   let id = meta["id"] as? String else { return }
             file.id = id
             file.thread.transcript = url.path
+            file.thread.dot = true
         }
         let marks = ["\"task_started\"", "\"task_complete\"", "\"turn_aborted\""].map { Data($0.utf8) }
         for line in lines where line.prefix(200).range(of: Data("\"event_msg\"".utf8)) != nil

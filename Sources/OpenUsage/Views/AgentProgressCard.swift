@@ -131,7 +131,7 @@ struct AgentProgressCard: View {
         func walk(_ n: AgentNode, _ depth: Int) -> [Line] { [Line(node: n, depth: depth)] + n.children.flatMap { walk($0, min(depth + 1, 3)) } }
         let roots = AgentNode.tree(requests, lookup: DesktopSessionDirectory.entry(forDesktopID:), sort: sort)
         var out: [Line] = []
-        for provider in ["Claude", "Codex"] {
+        for provider in PacerStyle.providers {
             let group = roots.filter { PacerStyle.provider(of: $0.id) == provider }
             guard let first = group.first else { continue }
             out.append(Line(node: first, depth: 0, header: (provider, group.count)))

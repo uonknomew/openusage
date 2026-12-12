@@ -35,7 +35,7 @@ struct TaskLine: Identifiable, Equatable {
             out.append(TaskLine(id: "header:jobs", depth: 0, kind: .jobsHeader(count: jobs.filter { $0.state == .running }.count)))
             out += jobs.map { TaskLine(id: "job:" + $0.id, depth: 0, kind: .job($0)) }
         }
-        for provider in ["Claude", "Codex"] {
+        for provider in PacerStyle.providers {
             let group = roots.filter { PacerStyle.provider(of: $0.id) == provider }
             guard !group.isEmpty else { continue }
             out.append(TaskLine(id: "header:" + provider, depth: 0, kind: .header(provider: provider, count: group.count)))
@@ -87,8 +87,12 @@ enum PacerStyle {
 
     /// Codex's colour: blue, so it never reads as the green of a finished task.
     static let codexBlue = Color(red: 0.32, green: 0.56, blue: 1.0)
-    static func provider(of desktopID: String) -> String { desktopID.hasPrefix(CodexProgressReader.prefix) ? "Codex" : "Claude" }
-    static func brand(_ provider: String) -> Color { provider == "Codex" ? codexBlue : orange }
+    static let providers = ["Claude", "Codex", "Dot"]
+    static func provider(of desktopID: String) -> String {
+        if desktopID.hasPrefix(CodexProgressReader.dotPrefix) { return "Dot" }
+        return desktopID.hasPrefix(CodexProgressReader.prefix) ? "Codex" : "Claude"
+    }
+    static func brand(_ provider: String) -> Color { provider == "Dot" ? violet : provider == "Codex" ? codexBlue : orange }
     /// A row's colour: working rows take their provider's colour; waiting and finished keep amber and green.
     static func color(_ r: AgentRequest) -> Color { r.phase == .working ? brand(provider(of: r.desktopID)) : color(r.phase) }
 

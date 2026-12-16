@@ -271,16 +271,11 @@ final class StatusItemController: NSObject {
         host.layer?.masksToBounds = true
 
         container.addSubview(backdrop)
-        container.addSubview(host, positioned: .above, relativeTo: backdrop)
         NSLayoutConstraint.activate([
             backdrop.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             backdrop.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             backdrop.topAnchor.constraint(equalTo: container.topAnchor),
             backdrop.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            host.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            host.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            host.topAnchor.constraint(equalTo: container.topAnchor),
-            host.bottomAnchor.constraint(equalTo: container.bottomAnchor),
         ])
 
         // A plain container VC owns the backdrop; the hosting controller is its child so SwiftUI gets
@@ -425,6 +420,8 @@ final class StatusItemController: NSObject {
         container.transparency.setPopoverShown(true)
 
         // Lay the content out first so the panel opens at the right size (no first-frame flash).
+        if let root = backdrop.superview { PanelContent.attach(hostingController.view, to: root, above: backdrop) }
+        panel.contentView?.layoutSubtreeIfNeeded()
         hostingController.view.layoutSubtreeIfNeeded()
 
         // `canBecomeKey` + `.nonactivatingPanel` makes this key without activating the app — no
@@ -491,6 +488,7 @@ final class StatusItemController: NSObject {
         outsideClickMonitor.stop()
         statusItem.button?.highlight(false)
         heightController.finishClosing()
+        PanelContent.detach(hostingController.view) { [weak self] in self?.panel.isVisible ?? false }
         taskPanel?.refresh()
     }
 

@@ -44,4 +44,31 @@ struct HiddenTaskPanelTests {
         overlay.closeNow()
         try await Task.sleep(for: .milliseconds(600))
     }
+
+    /// The dashboard stayed in the closed popover and kept drawing there.
+    @Test func dashboardLeavesTheClosedPopoverAndReturnsOnOpen() async throws {
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 400))
+        let backdrop = NSView()
+        let content = NSView()
+        content.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(backdrop)
+
+        PanelContent.attach(content, to: container, above: backdrop)
+        PanelContent.attach(content, to: container, above: backdrop)
+        container.layoutSubtreeIfNeeded()
+        #expect(container.subviews == [backdrop, content])
+        #expect(content.frame == container.bounds)
+
+        PanelContent.detach(content, after: 0.01) { true }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(content.superview === container, "reopened before the delay ran out")
+
+        PanelContent.detach(content, after: 0.01) { false }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(content.superview == nil)
+
+        PanelContent.attach(content, to: container, above: backdrop)
+        container.layoutSubtreeIfNeeded()
+        #expect(content.frame == container.bounds)
+    }
 }

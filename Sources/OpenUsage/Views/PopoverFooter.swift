@@ -64,7 +64,6 @@ struct PopoverFooter: View {
         .font(.caption2)
         .foregroundStyle(.secondary)
         .animation(Motion.spring, value: layout.pinLimitNotice)
-        .onAppear { jokeSeed = Int.random(in: 0..<10_000) }
     }
 
     private var nextUpdateButton: some View {

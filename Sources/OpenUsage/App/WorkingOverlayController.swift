@@ -433,9 +433,12 @@ struct TaskIcon: View {
     private var line: CGFloat { small ? 2.2 : 2.8 }
 
     private var color: Color { PacerStyle.color(request) }
-    private var stroke: AngularGradient {
-        AngularGradient(colors: [color.opacity(0.55), color, PacerStyle.hot.opacity(request.phase == .working ? 1 : 0), color], center: .center)
+    private var strokeColors: [Color] {
+        [color.opacity(0.55), color, PacerStyle.hot.opacity(request.phase == .working ? 1 : 0), color]
     }
+    private var stroke: AngularGradient { AngularGradient(colors: strokeColors, center: .center) }
+    private var glowColor: Color { color.opacity(0.75) }
+    private var glowRadius: CGFloat { small ? 3 : 4.5 }
 
     private var symbol: String {
         let d = request.detail
@@ -458,7 +461,7 @@ struct TaskIcon: View {
         ZStack {
             Circle().stroke(color, lineWidth: 1.5).scaleEffect(1 + wave * 1.1).opacity(wave == 0 ? 0 : Double(1 - wave) * 0.8)
             Circle().stroke(Color.white.opacity(0.10), lineWidth: line)
-            ring.shadow(color: color.opacity(0.75), radius: small ? 3 : 4.5)
+            ring
             Circle().fill(RadialGradient(colors: [color.opacity(0.42), color.opacity(0.12)], center: .topLeading, startRadius: 0, endRadius: 26))
                 .padding(small ? 3.5 : 4.5)
             Image(systemName: symbol)
@@ -484,12 +487,14 @@ struct TaskIcon: View {
                         .stroke(stroke, style: StrokeStyle(lineWidth: line, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                 }
+                .shadow(color: glowColor, radius: glowRadius)
             } else {
                 // No reported percentage yet: an arc that steps round with the 1 s clock (no free-running loop).
-                SteppingArc(stroke: stroke, line: line, tick: Int(now.timeIntervalSince1970))
+                SteppingArc(colors: strokeColors, line: line, glow: glowColor, glowRadius: glowRadius,
+                            tick: Int(now.timeIntervalSince1970))
             }
         case .needsYou, .done:
-            Circle().stroke(color, lineWidth: line)
+            Circle().stroke(color, lineWidth: line).shadow(color: glowColor, radius: glowRadius)
         }
     }
 }
@@ -508,28 +513,6 @@ struct EasedValue<Content: View>: View {
             .onAppear { if shown == nil { shown = value } }
             .onChange(of: value) { _, new in
                 withAnimation(.timingCurve(0.16, 0, 0, 1, duration: duration)) { shown = new }
-            }
-    }
-}
-
-/// The arc of a working task with no percentage: one 45° step forward per clock tick. It always turns forward
-/// (the old `% 8` angle spun a full turn backwards every eighth second), and a jump of more than one tick
-/// (the popover was closed, the row was re-created) snaps instead of spinning several turns.
-private struct SteppingArc: View {
-    let stroke: AngularGradient
-    let line: CGFloat
-    let tick: Int
-    @State private var angle: Double = -90
-    @State private var lastTick: Int?
-
-    var body: some View {
-        Circle().trim(from: 0, to: 0.28)
-            .stroke(stroke, style: StrokeStyle(lineWidth: line, lineCap: .round))
-            .rotationEffect(.degrees(angle))
-            .onChange(of: tick, initial: true) { _, t in
-                defer { lastTick = t }
-                guard let last = lastTick, t == last + 1 else { return }
-                withAnimation(.timingCurve(0.16, 0, 0, 1, duration: 0.9)) { angle += 45 }
             }
     }
 }

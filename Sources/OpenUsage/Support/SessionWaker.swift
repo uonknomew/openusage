@@ -29,9 +29,53 @@ enum LimitReset {
     }
 }
 
+/// One session pane in the Claude window, as its accessibility tree shows it: the session title in the pane's
+/// toolbar and whether its message box has keyboard focus.
+struct WakePane: Equatable {
+    let title: String
+    let focused: Bool
+}
+
+/// Decides which message box belongs to the session that was just opened. The Claude app can show two sessions
+/// side by side (split view), each with its own message box, so "the" message box is not enough: typing into the
+/// wrong pane sends "continue" to a session that may be waiting on the user's answer.
+enum WakePaneMatch {
+    /// The pane showing session `id` (titled `title`), or nil when that can't be told for sure.
+    /// `pageID`/`pageTitle` are the page's own address and title, which follow the main (left) pane: opening a
+    /// session that isn't on screen loads it there; opening one already in the other pane only focuses that pane.
+    static func pane(for id: String, title: String, pageID: String?, pageTitle: String?, panes: [WakePane]) -> Int? {
+        let mainTitle = pageTitle.map(sessionTitle(fromPageTitle:))
+        if pageID == id {
+            // The main pane shows the session: the page title gives its live name; exactly one pane must carry it.
+            guard let mainTitle, !mainTitle.isEmpty else { return nil }
+            let hits = panes.indices.filter { panes[$0].title == mainTitle }
+            return hits.count == 1 ? hits[0] : nil
+        }
+        // Another session is in the main pane, so ours can only be the other pane the app just focused for it.
+        guard !title.isEmpty, title != mainTitle else { return nil }
+        let hits = panes.indices.filter { panes[$0].title == title }
+        guard hits.count == 1, panes[hits[0]].focused else { return nil }
+        return hits[0]
+    }
+
+    /// "Fix the wake button - Claude Code" → "Fix the wake button".
+    static func sessionTitle(fromPageTitle t: String) -> String {
+        guard let r = t.range(of: " - ", options: .backwards) else { return t }
+        return String(t[..<r.lowerBound])
+    }
+
+    /// The session id in a page address like https://claude.ai/epitaxy/local_….
+    static func sessionID(fromPage url: URL?) -> String? {
+        guard let url, url.pathComponents.contains("epitaxy") else { return nil }
+        return url.lastPathComponent
+    }
+}
+
 /// Wakes Claude Code sessions that a usage limit stopped: opens each one in the Claude app and sends "continue"
 /// through its own message box. The Claude app takes no message from outside, so this drives its window: it needs
-/// Accessibility permission, brings Claude to the front, and types only into Claude's process.
+/// Accessibility permission, brings Claude to the front, and types only into Claude's process. It types only into
+/// the message box of the pane that shows the session it opened, and skips the session when it can't tell which
+/// box that is, or when the box already holds text.
 @MainActor
 enum SessionWaker {
     static let claudeBundleID = "com.anthropic.claudefordesktop"
@@ -56,57 +100,125 @@ enum SessionWaker {
         Task { @MainActor in
             defer { running = false }
             for r in targets {
-                let ok = await wake(r)
-                AppLog.info(.notifications, "Wake session \(r.desktopID): \(ok ? "sent continue" : "could not reach its message box")")
+                switch await wake(r) {
+                case .sent: AppLog.info(.notifications, "Wake session \(r.desktopID): sent continue")
+                case .skipped(let why): AppLog.warn(.notifications, "Wake session \(r.desktopID): skipped, \(why)")
+                }
                 try? await Task.sleep(for: .milliseconds(600))
             }
         }
     }
 
-    private static func wake(_ r: AgentRequest) async -> Bool {
-        guard let url = URL(string: "claude://claude.ai/epitaxy/\(r.desktopID)") else { return false }
+    enum Outcome: Equatable { case sent, skipped(String) }
+
+    private struct Composer { let box: AXUIElement; let pane: WakePane }
+
+    private static func wake(_ r: AgentRequest) async -> Outcome {
+        guard let url = URL(string: "claude://claude.ai/epitaxy/\(r.desktopID)") else { return .skipped("no link for it") }
         NSWorkspace.shared.open(url)
-        // Wait for Claude to come forward on that session and show its message box.
+        // Wait for Claude to come forward with the session in one of its panes.
+        var lastSeen = "Claude did not come to the front"
         for _ in 0..<20 {
             try? await Task.sleep(for: .milliseconds(250))
             guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: claudeBundleID).first, app.isActive else { continue }
-            guard let box = composer(in: app.processIdentifier) else { continue }
+            let pid = app.processIdentifier
+            guard let scan = scanWindow(pid) else { lastSeen = "Claude's window has no message box"; continue }
+            guard let i = WakePaneMatch.pane(for: r.desktopID, title: r.title, pageID: scan.pageID, pageTitle: scan.pageTitle,
+                                             panes: scan.composers.map(\.pane)) else {
+                lastSeen = "no pane shows it for sure (panes: \(scan.composers.map { "\"\($0.pane.title)\"" }.joined(separator: ", ")))"
+                continue
+            }
             try? await Task.sleep(for: .milliseconds(350))   // let the session view settle
-            AXUIElementSetAttributeValue(box, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-            try? await Task.sleep(for: .milliseconds(120))
-            type(message, to: app.processIdentifier)
-            try? await Task.sleep(for: .milliseconds(120))
-            press(36, to: app.processIdentifier)   // Return
-            return true
+            // Look again after settling: the pane must still show this session.
+            guard let again = scanWindow(pid),
+                  let j = WakePaneMatch.pane(for: r.desktopID, title: r.title, pageID: again.pageID, pageTitle: again.pageTitle,
+                                             panes: again.composers.map(\.pane)),
+                  again.composers[j].pane.title == scan.composers[i].pane.title else { continue }
+            return await send(to: again.composers[j].box, pid: pid)
         }
-        return false
+        return .skipped(lastSeen)
     }
 
-    /// The session's message box: the editable text area in Claude's front window (Electron exposes it once
-    /// manual accessibility is switched on).
-    private static func composer(in pid: pid_t) -> AXUIElement? {
+    /// Types "continue" and Return into `box`, only once it really has keyboard focus and holds no draft, and
+    /// presses Return only if the text landed in it.
+    private static func send(to box: AXUIElement, pid: pid_t) async -> Outcome {
+        let app = AXUIElementCreateApplication(pid)
+        if !text(of: box).isEmpty { return .skipped("its message box already holds unsent text") }
+        AXUIElementSetAttributeValue(box, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        guard await waitUntil({ focusedElement(app).map { CFEqual($0, box) } ?? false }) else {
+            return .skipped("its message box did not take keyboard focus")
+        }
+        type(message, to: pid)
+        guard await waitUntil({ text(of: box) == message }) else {
+            return .skipped("the typed text did not show up in its message box, so it was not sent")
+        }
+        press(36, to: pid)   // Return
+        return .sent
+    }
+
+    private static func waitUntil(_ ok: () -> Bool) async -> Bool {
+        for _ in 0..<10 {
+            if ok() { return true }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return ok()
+    }
+
+    private static func attr(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
+        var v: CFTypeRef?
+        return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v : nil
+    }
+
+    private static func focusedElement(_ app: AXUIElement) -> AXUIElement? {
+        guard let v = attr(app, kAXFocusedUIElementAttribute), CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
+        return (v as! AXUIElement)
+    }
+
+    private static func text(of box: AXUIElement) -> String {
+        ((attr(box, kAXValueAttribute) as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Claude's front window: the page's address and title, and every message box with the title of the pane it
+    /// sits in (the heading in the pane's toolbar that shares the most ancestors with the box). Electron exposes
+    /// this once manual accessibility is switched on.
+    private static func scanWindow(_ pid: pid_t) -> (pageID: String?, pageTitle: String?, composers: [Composer])? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-        var win: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &win) == .success, let window = win else { return nil }
-        var found: AXUIElement?
-        func walk(_ e: AXUIElement, _ depth: Int) {
-            guard found == nil, depth < 40 else { return }
-            var role: CFTypeRef?
-            AXUIElementCopyAttributeValue(e, kAXRoleAttribute as CFString, &role)
-            if (role as? String) == kAXTextAreaRole {
-                var editable: CFTypeRef?
-                AXUIElementCopyAttributeValue(e, "AXEditable" as CFString, &editable)
-                var placeholder: CFTypeRef?
-                AXUIElementCopyAttributeValue(e, kAXPlaceholderValueAttribute as CFString, &placeholder)
-                if (editable as? Bool) != false { found = e; _ = placeholder; return }
+        guard let w = attr(app, kAXFocusedWindowAttribute), CFGetTypeID(w) == AXUIElementGetTypeID() else { return nil }
+        let window = w as! AXUIElement
+        var pageID: String?, pageTitle: String?
+        var boxes: [(AXUIElement, [AXUIElement])] = [], headings: [(String, [AXUIElement])] = []
+        func role(_ e: AXUIElement) -> String { (attr(e, kAXRoleAttribute) as? String) ?? "" }
+        func walk(_ e: AXUIElement, _ path: [AXUIElement]) {
+            guard path.count < 45 else { return }
+            switch role(e) {
+            case "AXWebArea" where pageTitle == nil:
+                pageID = WakePaneMatch.sessionID(fromPage: attr(e, "AXURL") as? URL)
+                pageTitle = attr(e, kAXTitleAttribute) as? String
+            case kAXTextAreaRole where (attr(e, "AXEditable") as? Bool) != false:
+                boxes.append((e, path))
+            case "AXHeading" where path.suffix(3).contains { role($0) == kAXToolbarRole }:
+                headings.append(((attr(e, kAXTitleAttribute) as? String) ?? "", path))
+            default: break
             }
-            var kids: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(e, kAXChildrenAttribute as CFString, &kids) == .success, let list = kids as? [AXUIElement] else { return }
-            for k in list.reversed() { walk(k, depth + 1) }   // the message box sits at the bottom of the window
+            guard let kids = attr(e, kAXChildrenAttribute) as? [AXUIElement] else { return }
+            for k in kids { walk(k, path + [e]) }
         }
-        walk(window as! AXUIElement, 0)
-        return found
+        walk(window, [])
+        func shared(_ a: [AXUIElement], _ b: [AXUIElement]) -> Int {
+            var n = 0
+            while n < min(a.count, b.count), CFEqual(a[n], b[n]) { n += 1 }
+            return n
+        }
+        let focused = focusedElement(app)
+        let composers: [Composer] = boxes.map { box, path in
+            let ranked = headings.map { ($0.0, shared(path, $0.1)) }.sorted { $0.1 > $1.1 }
+            // A box whose nearest heading is tied with another belongs to no pane we can name.
+            let title = ranked.first.flatMap { ranked.count > 1 && ranked[1].1 == $0.1 ? nil : $0.0 } ?? ""
+            let isFocused = (attr(box, kAXFocusedAttribute) as? Bool) == true || (focused.map { CFEqual($0, box) } ?? false)
+            return Composer(box: box, pane: WakePane(title: title, focused: isFocused))
+        }
+        return composers.isEmpty ? nil : (pageID, pageTitle, composers)
     }
 
     private static func type(_ text: String, to pid: pid_t) {

@@ -60,7 +60,7 @@ final class TaskPanelModel {
     /// Flipped on just after the panel shows, so its rows rise in one after another.
     var revealed = false
     /// The panel is on screen: only then does its one-second clock tick.
-    var live = false
+    var live = true
     /// Row frames in the panel's top-left coordinate space, reported by the view.
     @ObservationIgnored var rowFrames: [String: CGRect] = [:]
     /// Type-to-search: what has been typed while the cursor rests on the panel, the matching sessions, and the picked one.
@@ -132,7 +132,13 @@ struct TaskPanelView: View {
     private var done: Int { items.filter { $0.phase == .done }.count }
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: model.live ? 1 : 3600)) { context in
+        // Removed while hidden, not just paused: the rows' reveal animations never finished in an ordered-out
+        // window and SwiftUI kept redrawing them, a large part of a core, until the panel was shown again.
+        if model.live { panel }
+    }
+
+    private var panel: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
             VStack(alignment: .leading, spacing: 0) {
                 header
                     .padding(.top, 12)

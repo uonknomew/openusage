@@ -18,7 +18,7 @@ struct HiddenTaskPanelTests {
 
         monitor.apply([request("a")], onScreen: nil, claudeIsFrontmost: false)
         try await Task.sleep(for: .milliseconds(100))
-        #expect(overlay.model.items.isEmpty && !overlay.model.live)
+        #expect(overlay.model.items.isEmpty)
 
         overlay.peek(request("a"), duration: 30)
         #expect(overlay.model.items.map(\.id) == ["a"] && overlay.model.live)
@@ -26,6 +26,13 @@ struct HiddenTaskPanelTests {
         overlay.closeNow()
         try await Task.sleep(for: .milliseconds(600))
         #expect(!overlay.model.live)
+        // The rows are gone, not just paused: left in place their animations keep redrawing the hidden window.
+        func find(_ view: NSView) -> NSView? {
+            view.className.contains("FirstMouseHostingView") ? view : view.subviews.lazy.compactMap(find).first
+        }
+        let hosting = try #require(overlay.panel?.contentView.flatMap(find))
+        hosting.layoutSubtreeIfNeeded()
+        #expect(hosting.intrinsicContentSize.height <= 1)
 
         monitor.apply([request("a"), request("b")], onScreen: nil, claudeIsFrontmost: false)
         try await Task.sleep(for: .milliseconds(100))

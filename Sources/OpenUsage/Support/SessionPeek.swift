@@ -226,7 +226,7 @@ enum SessionPeekReader {
 @Observable
 final class SessionPeekModel {
     /// The card is on screen: only then does its one-second clock tick.
-    var live = false
+    var live = true
     var request: AgentRequest?
     var info: SessionPeekInfo?
 }
@@ -466,11 +466,14 @@ struct PeekCard: View {
     let model: SessionPeekModel
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: model.live ? 1 : 3600)) { ctx in
-            if let r = model.request { content(r, now: ctx.date) } else { Color.clear.frame(height: 1) }
+        // Removed while hidden: an animation left in an ordered-out window keeps SwiftUI redrawing it.
+        if model.live {
+            TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                if let r = model.request { content(r, now: ctx.date) } else { Color.clear.frame(height: 1) }
+            }
+            .frame(width: SessionPeekController.width, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(width: SessionPeekController.width, alignment: .leading)
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder

@@ -30,27 +30,15 @@ enum DotActivity {
         lock.withLock {
             if now.timeIntervalSince(sampled) >= 5 {
                 sampled = now
-                let list = ps()
-                let tree = serverTree(list)
+                let tree = ProcessTable.serverTree()
                 let busy = busy(tree, after: state.cpu)
-                if !busy.isEmpty { state.note(now); state.running = label(busy, in: list) }
+                if !busy.isEmpty { state.note(now); state.running = label(commands: busy.compactMap { ProcessTable.command(of: $0) }) }
                 state.cpu = tree
                 if let call = lastRemoteCall(now: now) { state.note(call.at); state.call = call }
             }
             guard let last = state.last, now.timeIntervalSince(last) < window else { return nil }
             return state.since
         }
-    }
-
-    private static func ps() -> String {
-        let p = Process(), out = Pipe()
-        p.executableURL = URL(fileURLWithPath: "/bin/ps")
-        p.arguments = ["-axo", "pid=,ppid=,time=,command="]
-        p.standardOutput = out
-        guard (try? p.run()) != nil else { return "" }
-        let data = (try? out.fileHandleForReading.readToEnd()) ?? nil
-        p.waitUntilExit()
-        return String(decoding: data ?? Data(), as: UTF8.self)
     }
 
     /// CPU seconds of the remote exec-server (pid negated) and everything under it.
@@ -91,6 +79,10 @@ enum DotActivity {
             let f = line.split(separator: " ", maxSplits: 3, omittingEmptySubsequences: true)
             if f.count == 4, let pid = Int32(f[0]), pids.contains(pid) { commands.append(String(f[3])) }
         }
+        return label(commands: commands)
+    }
+
+    static func label(commands: [String]) -> String {
         if commands.contains(where: { $0.contains("cua_node") }) { return "Using the computer or browser" }
         if let c = commands.first { return "Running " + SessionPeekReader.clean(c, limit: 90) }
         return "Running a command"
@@ -112,6 +104,9 @@ enum DotActivity {
         }
     }
 
+    /// What was last read from each log file, so an unchanged log is not read and searched again at every look.
+    nonisolated(unsafe) private static var logCache: [String: (stat: ByteScan.Stat, call: (tool: String, at: Date)?)] = [:]
+
     private static func lastRemoteCall(now: Date) -> (tool: String, at: Date)? {
         let logs = URL(fileURLWithPath: NSHomeDirectory() + "/Library/Logs/com.openai.codex")
         var utc = Calendar(identifier: .gregorian)
@@ -119,19 +114,28 @@ enum DotActivity {
         let d = utc.dateComponents([.year, .month, .day], from: now)
         let folder = logs.appendingPathComponent(String(format: "%04d/%02d/%02d", d.year!, d.month!, d.day!))
         var latest: (tool: String, at: Date)?
-        for url in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
-            guard let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-                  now.timeIntervalSince(modified) < window, let handle = try? FileHandle(forReadingFrom: url) else { continue }
-            defer { try? handle.close() }
-            let size = (try? handle.seekToEnd()) ?? 0
-            try? handle.seek(toOffset: size > 262_144 ? size - 262_144 : 0)
-            if let data = try? handle.readToEnd(), let call = lastRemoteCall(in: data), call.at > (latest?.at ?? .distantPast) { latest = call }
+        var seen = Set<String>()
+        for url in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] {
+            guard let stat = ByteScan.stat(url), now.timeIntervalSince(stat.modified) < window else { continue }
+            seen.insert(url.path)
+            let call: (tool: String, at: Date)?
+            if let cached = logCache[url.path], cached.stat == stat { call = cached.call } else {
+                guard let handle = try? FileHandle(forReadingFrom: url) else { continue }
+                defer { try? handle.close() }
+                let size = (try? handle.seekToEnd()) ?? 0
+                try? handle.seek(toOffset: size > 262_144 ? size - 262_144 : 0)
+                call = (try? handle.readToEnd()).flatMap { lastRemoteCall(in: $0) }
+                logCache[url.path] = (stat, call)
+            }
+            if let call, call.at > (latest?.at ?? .distantPast) { latest = call }
         }
+        if logCache.keys.contains(where: { !seen.contains($0) }) { logCache = logCache.filter { seen.contains($0.key) } }
         return latest
     }
 
     static func lastRemoteCall(in log: Data) -> (tool: String, at: Date)? {
-        guard let hit = log.range(of: Data("isRemoteHost=true".utf8), options: .backwards) else { return nil }
+        guard ByteScan.contains(log, "isRemoteHost=true"),
+              let hit = log.range(of: Data("isRemoteHost=true".utf8), options: .backwards) else { return nil }
         let start = log[..<hit.lowerBound].lastIndex(of: UInt8(ascii: "\n")).map { $0 + 1 } ?? log.startIndex
         let end = log[hit.upperBound...].firstIndex(of: UInt8(ascii: "\n")) ?? log.endIndex
         let fields = String(decoding: log[start..<end], as: UTF8.self).split(separator: " ")
@@ -140,5 +144,77 @@ enum DotActivity {
         let named = String(decoding: log, as: UTF8.self).split(separator: "\n").last { $0.contains("isRemoteHost=true") && $0.contains(" tool=") }
         let tool = named?.split(separator: " ").first { $0.hasPrefix("tool=") }.map { String($0.dropFirst(5)) } ?? "an app tool"
         return (tool, at)
+    }
+}
+
+/// The running processes, read straight from the kernel (`sysctl`, `proc_pidinfo`) instead of launching `ps` and
+/// splitting its output every few seconds: that cost more than everything else the app does when nothing is happening.
+enum ProcessTable {
+    struct Entry { let pid: Int32; let ppid: Int32; let name: String }
+
+    static func all() -> [Entry] {
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL]
+        var size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 0 else { return [] }
+        var buffer = [UInt8](repeating: 0, count: size + size / 8 + 4096)     // processes can start between the two calls
+        size = buffer.count
+        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0 else { return [] }
+        let stride = MemoryLayout<kinfo_proc>.stride
+        return buffer.withUnsafeBytes { raw in
+            (0..<size / stride).map { i in
+                var proc = raw.loadUnaligned(fromByteOffset: i * stride, as: kinfo_proc.self)
+                let name = withUnsafeBytes(of: &proc.kp_proc.p_comm) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+                return Entry(pid: proc.kp_proc.p_pid, ppid: proc.kp_eproc.e_ppid, name: name)
+            }
+        }
+    }
+
+    /// The command line, arguments joined by spaces (what `ps -o command` shows).
+    static func command(of pid: Int32) -> String? {
+        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 8 else { return nil }
+        var buffer = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0, size > 8 else { return nil }
+        let argc = buffer.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) }
+        var parts = buffer[4..<size].split(separator: 0, omittingEmptySubsequences: false).map { String(decoding: $0, as: UTF8.self) }
+        // After argc: the executable's path, padding zeros, then argv.
+        guard !parts.isEmpty else { return nil }
+        parts.removeFirst()
+        while parts.first?.isEmpty == true { parts.removeFirst() }
+        let args = parts.prefix(Int(argc))
+        return args.isEmpty ? nil : args.joined(separator: " ")
+    }
+
+    /// CPU seconds (user + system) a process has used so far.
+    static func cpuSeconds(of pid: Int32) -> Double? {
+        var info = proc_taskinfo()
+        let wanted = Int32(MemoryLayout<proc_taskinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &info, wanted) == wanted else { return nil }
+        var base = mach_timebase_info_data_t()
+        mach_timebase_info(&base)
+        return Double(info.pti_total_user &+ info.pti_total_system) * Double(base.numer) / Double(base.denom) / 1e9
+    }
+
+    /// CPU seconds of the remote exec-server (pid negated) and everything under it; same shape as `DotActivity.serverTree(_:)`.
+    static func serverTree() -> [Int32: Double] {
+        let procs = all()
+        let roots = procs.filter { $0.name.hasPrefix("codex") }.filter { entry in
+            guard let c = command(of: entry.pid) else { return false }
+            return c.contains("/codex ") && c.contains(" exec-server ") && c.contains(" --remote ")
+        }
+        guard !roots.isEmpty else { return [:] }
+        var children: [Int32: [Int32]] = [:]
+        for p in procs { children[p.ppid, default: []].append(p.pid) }
+        var out: [Int32: Double] = [:]
+        for root in roots {
+            if let cpu = cpuSeconds(of: root.pid) { out[-root.pid] = cpu }
+            var queue = children[root.pid] ?? []
+            while let pid = queue.popLast() {
+                if let cpu = cpuSeconds(of: pid) { out[pid] = cpu }
+                queue += children[pid] ?? []
+            }
+        }
+        return out
     }
 }

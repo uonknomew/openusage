@@ -54,38 +54,56 @@ struct SessionActivity: Equatable {
 
     /// Derives the activity from transcript lines (oldest first). Only the current turn counts: a human prompt resets it.
     static func parse(_ lines: [Data]) -> SessionActivity {
-        var open: [(id: String, name: String)] = []
-        var titles: [String: String] = [:]                                   // tool_use id → its short description
-        var background: [(task: String, entry: AgentSubtask)] = []           // outlives turns until it reports back
-        var stage: Stage?
-        var finalText: String?
-        var ended = false
-        var endBox = false
-        var limitText: String?
-        var lastMessageID: String?
-        for line in lines {
+        var parser = Parser()
+        for line in lines { parser.feed(line) }
+        return parser.activity
+    }
+
+    /// The same derivation as `parse`, one line at a time, so a transcript that keeps growing is read once: feed it the
+    /// lines as they are appended and ask for `activity` whenever it is needed.
+    struct Parser {
+        private var open: [(id: String, name: String)] = []
+        private var titles: [String: String] = [:]                              // tool_use id → its short description
+        private var background: [(task: String, entry: AgentSubtask)] = []      // outlives turns until it reports back
+        private var stage: Stage?
+        private var finalText: String?
+        private var ended = false
+        private var endBox = false
+        private var limitText: String?
+        private var lastMessageID: String?
+
+        mutating func feed(_ line: Data) { line.withUnsafeBytes { feed($0) } }
+
+        mutating func feed(_ raw: UnsafeRawBufferPointer) {
             // A finished / stopped background task reports with <task-id> + <status>, in whichever record carries it.
-            if line.range(of: Data("<task-notification>".utf8)) != nil, line.range(of: Data("<status>".utf8)) != nil {
-                for done in finishedTaskIDs(String(decoding: line, as: UTF8.self)) { background.removeAll { $0.task == done } }
+            if ByteScan.contains(raw, "<task-notification>"), ByteScan.contains(raw, "<status>") {
+                for done in SessionActivity.finishedTaskIDs(String(decoding: raw, as: UTF8.self)) { background.removeAll { $0.task == done } }
             }
-            guard let v = try? JSONSerialization.jsonObject(with: line) as? [String: Any], let type = v["type"] as? String,
-                  let message = v["message"] as? [String: Any] else { continue }
+            // Only user and assistant records carry anything below; most of a transcript is other record types
+            // (requests, queue operations, snapshots), which are not worth decoding.
+            if ByteScan.hasPrefix(raw, "{\"type\":\"") {
+                guard ByteScan.hasPrefix(raw, "{\"type\":\"user\"") || ByteScan.hasPrefix(raw, "{\"type\":\"assistant\"") else { return }
+            } else if !(ByteScan.contains(raw, "\"type\":\"user\"") || ByteScan.contains(raw, "\"type\":\"assistant\"")
+                        || ByteScan.contains(raw, "\"type\": \"user\"") || ByteScan.contains(raw, "\"type\": \"assistant\"")) { return }
+            guard let v = try? JSONSerialization.jsonObject(with: Data(raw)) as? [String: Any], let type = v["type"] as? String,
+                  let message = v["message"] as? [String: Any] else { return }
             let blocks = message["content"] as? [[String: Any]] ?? []
             if type == "user" {
                 let results = blocks.compactMap { $0["type"] as? String == "tool_result" ? $0["tool_use_id"] as? String : nil }
                 if results.isEmpty {
-                    if (v["isMeta"] as? Bool) == true { continue }
+                    if (v["isMeta"] as? Bool) == true { return }
                     // A task report arrives as a user record; it is not the human starting a new turn.
-                    if (message["content"] as? String)?.hasPrefix("<task-notification>") == true { stage = .thinking; ended = false; continue }
+                    if (message["content"] as? String)?.hasPrefix("<task-notification>") == true { stage = .thinking; ended = false; return }
                     open = []; stage = .thinking; finalText = nil; ended = false; endBox = false; lastMessageID = nil; limitText = nil
-                    continue
+                    return
                 }
                 for b in blocks where b["type"] as? String == "tool_result" {
-                    guard let use = b["tool_use_id"] as? String, let (task, kind) = launchedTask(resultText(b)) else { continue }
+                    guard let use = b["tool_use_id"] as? String, let (task, kind) = SessionActivity.launchedTask(SessionActivity.resultText(b)) else { continue }
                     background.removeAll { $0.task == task }
                     background.append((task, AgentSubtask(kind: kind, title: titles[use] ?? (kind == .subagent ? "Subagent" : "Background command"))))
                 }
                 open.removeAll { results.contains($0.id) }
+                for id in results { titles[id] = nil }                           // answered: its description is not needed again
                 stage = .thinking
                 ended = false
                 if let meta = (v["mcpMeta"] as? [String: Any])?["_meta"] as? [String: Any], (meta["claude/endTurn"] as? Bool) == true { endBox = true }
@@ -93,7 +111,7 @@ struct SessionActivity: Equatable {
                 // Claude Code's own limit notice is a synthetic assistant message flagged as an API error.
                 if (v["isApiErrorMessage"] as? Bool) == true, (v["error"] as? String) == "rate_limit" {
                     limitText = blocks.compactMap { $0["text"] as? String }.first ?? "Usage limit reached"
-                    continue
+                    return
                 }
                 limitText = nil
                 let mid = message["id"] as? String
@@ -110,7 +128,10 @@ struct SessionActivity: Equatable {
                         if let id = b["id"] as? String {
                             open.append((id, b["name"] as? String ?? "tool"))
                             let input = b["input"] as? [String: Any]
-                            if let d = input?["description"] as? String, !d.isEmpty { titles[id] = d }
+                            if let d = input?["description"] as? String, !d.isEmpty {
+                                if titles.count > 2000 { titles.removeAll() }    // never answered: do not grow without end
+                                titles[id] = d
+                            }
                             if b["name"] as? String == "TaskStop", let task = input?["task_id"] as? String { background.removeAll { $0.task == task } }
                         }
                         stage = .tool(b["name"] as? String ?? "tool")
@@ -122,17 +143,21 @@ struct SessionActivity: Equatable {
                 ended = stop == "end_turn" || stop == "stop_sequence"
             }
         }
-        if !open.isEmpty {
-            let agents = open.filter { $0.name == "Agent" || $0.name == "Task" }.count
-            stage = agents == open.count ? .agents(agents) : .tool(open.last { $0.name != "Agent" && $0.name != "Task" }!.name)
+
+        var activity: SessionActivity {
+            var stage = self.stage
+            if !open.isEmpty {
+                let agents = open.filter { $0.name == "Agent" || $0.name == "Task" }.count
+                stage = agents == open.count ? .agents(agents) : .tool(open.last { $0.name != "Agent" && $0.name != "Task" }!.name)
+            }
+            let question = ended && (finalText.map(SessionActivity.endsWithQuestion) ?? false)
+            let running = open.filter { $0.name == "Agent" || $0.name == "Task" }
+                .map { AgentSubtask(kind: .subagent, title: titles[$0.id] ?? "Subagent") }
+            return SessionActivity(stage: stage, awaitsReply: endBox || question, limitText: limitText, subtasks: running + background.map(\.entry))
         }
-        let question = ended && (finalText.map(endsWithQuestion) ?? false)
-        let running = open.filter { $0.name == "Agent" || $0.name == "Task" }
-            .map { AgentSubtask(kind: .subagent, title: titles[$0.id] ?? "Subagent") }
-        return SessionActivity(stage: stage, awaitsReply: endBox || question, limitText: limitText, subtasks: running + background.map(\.entry))
     }
 
-    private static func resultText(_ block: [String: Any]) -> String {
+    fileprivate static func resultText(_ block: [String: Any]) -> String {
         if let t = block["content"] as? String { return t }
         return (block["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined(separator: " ") ?? ""
     }
@@ -163,54 +188,65 @@ struct SessionActivity: Equatable {
     }
 }
 
-/// Finds and tail-reads session transcripts, re-parsing a file only when its size or modification date changed.
+/// Finds and follows session transcripts: each file is read once from the tail of its recent past and from then on only
+/// for the bytes appended since (a busy session's transcript is hundreds of MB and written to all day), and the
+/// activity is re-derived only when the file changed.
 enum SessionActivityReader {
     nonisolated(unsafe) static var root = URL(fileURLWithPath: NSHomeDirectory() + "/.claude/projects")
     nonisolated(unsafe) private static var paths: [String: URL] = [:]
-    nonisolated(unsafe) private static var cache: [String: (size: UInt64, modified: Date, activity: SessionActivity)] = [:]
     private static let lock = NSLock()
+
+    private struct Tail {
+        var stat: ByteScan.Stat?
+        var offset: UInt64 = 0                    // just past the last complete line fed to `parser`
+        var parser = SessionActivity.Parser()
+        var taskOffset: UInt64?                   // nil: background-task records not scanned yet
+        var taskParser = SessionActivity.Parser()
+        var activity = SessionActivity(stage: nil)
+    }
+    nonisolated(unsafe) private static var tails: [String: Tail] = [:]
+    /// How much of a transcript's end is read when it is first seen (or after it grew by more than that unseen).
+    static let window: UInt64 = 384 * 1024
+    /// Background tasks can start long before that; their records are followed from this far back.
+    static let taskReach: UInt64 = 24 << 20
+    private static let taskMarkers: [StaticString] = ["\"run_in_background\":true", "running in background with ID", "Async agent launched",
+                                                      "<task-notification>", "\"TaskStop\""]
 
     static func activity(for sessionID: String) -> SessionActivity? {
         lock.lock(); defer { lock.unlock() }
-        guard let url = locate(sessionID),
-              let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-              let size = (attrs[.size] as? NSNumber)?.uint64Value, let modified = attrs[.modificationDate] as? Date else { return nil }
-        if let c = cache[sessionID], c.size == size, c.modified == modified { return c.activity }
+        guard let url = locate(sessionID), let now = ByteScan.stat(url) else { return nil }
+        var tail = tails[sessionID] ?? Tail()
+        if tail.stat == now, tails[sessionID] != nil { return tail.activity }
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
-        let window: UInt64 = 384 * 1024
-        try? handle.seek(toOffset: size > window ? size - window : 0)
-        guard let data = try? handle.readToEnd() else { return nil }
-        var lines = data.split(separator: UInt8(ascii: "\n")).map { Data($0) }
-        if size > window, !lines.isEmpty { lines.removeFirst() }   // partial first line
-        var activity = SessionActivity.parse(lines)
-        // A background task can have started long before the tail window of a busy session, so those records are followed separately.
-        for task in SessionActivity.parse(taskRecords(sessionID, url: url, size: size)).subtasks where !activity.subtasks.contains(task) {
-            activity.subtasks.append(task)
+        if tail.stat == nil || tail.stat?.inode != now.inode || now.size < tail.offset || now.size - tail.offset > window {
+            tail = Tail()                                                         // new, replaced, truncated, or far ahead: start again
+            tail.offset = now.size > window ? now.size - window : 0
+            tail.offset = scan(handle, from: tail.offset, to: now.size, skipFirst: tail.offset > 0, into: &tail.parser)
+        } else if now.size > tail.offset {
+            tail.offset = scan(handle, from: tail.offset, to: now.size, skipFirst: false, into: &tail.parser)
         }
-        cache[sessionID] = (size, modified, activity)
+        // A background task can have started long before a busy session's recent past, so those records are followed separately.
+        var from = tail.taskOffset ?? (now.size > taskReach ? now.size - taskReach : 0)
+        if from > now.size { from = 0; tail.taskParser = SessionActivity.Parser() }         // rewritten file
+        if from < now.size {
+            let skip = tail.taskOffset == nil && from > 0
+            tail.taskOffset = ByteScan.scanLines(handle, from: from, to: now.size, skipFirst: skip) { line, _ in
+                if line.count < 200_000, taskMarkers.contains(where: { ByteScan.contains(line, $0) }) { tail.taskParser.feed(line) }
+            }
+        } else { tail.taskOffset = from }
+        var activity = tail.parser.activity
+        for task in tail.taskParser.activity.subtasks where !activity.subtasks.contains(task) { activity.subtasks.append(task) }
+        tail.stat = now
+        tail.activity = activity
+        tails[sessionID] = tail
         return activity
     }
 
-    /// Only the records that start, stop or finish a background task, kept per session and extended as the file grows.
-    nonisolated(unsafe) private static var tasks: [String: (offset: UInt64, lines: [Data])] = [:]
-    private static let taskMarkers = ["\"run_in_background\":true", "running in background with ID", "Async agent launched",
-                                      "<task-notification>", "\"TaskStop\""].map { Data($0.utf8) }
-
-    private static func taskRecords(_ sid: String, url: URL, size: UInt64) -> [Data] {
-        var state = tasks[sid] ?? (offset: size > 24 << 20 ? size - (24 << 20) : 0, lines: [])
-        if state.offset > size { state = (0, []) }                       // rewritten file
-        guard size > state.offset, let handle = try? FileHandle(forReadingFrom: url) else { return state.lines }
-        defer { try? handle.close() }
-        try? handle.seek(toOffset: state.offset)
-        guard let data = try? handle.readToEnd(), let end = data.lastIndex(of: UInt8(ascii: "\n")) else { return state.lines }
-        let whole = data[data.startIndex...end]
-        for line in whole.split(separator: UInt8(ascii: "\n")) where line.count < 200_000 && taskMarkers.contains(where: { line.range(of: $0) != nil }) {
-            state.lines.append(Data(line))
-        }
-        state.offset += UInt64(whole.count)
-        tasks[sid] = state
-        return state.lines
+    private static func scan(_ handle: FileHandle, from: UInt64, to: UInt64, skipFirst: Bool, into parser: inout SessionActivity.Parser) -> UInt64 {
+        var p = parser
+        defer { parser = p }
+        return ByteScan.scanLines(handle, from: from, to: to, skipFirst: skipFirst) { line, _ in p.feed(line) }
     }
 
     /// The transcript file of a CLI session, if it exists.

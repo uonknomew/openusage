@@ -13,7 +13,8 @@ enum CodexDotThreads {
         var thread = CodexProgressReader.Thread()
     }
     nonisolated(unsafe) private static var files: [String: File] = [:]
-    nonisolated(unsafe) private static var names: (size: UInt64, byID: [String: String]) = (0, [:])
+    nonisolated(unsafe) private static var names: (path: String, size: UInt64, byID: [String: String]) = ("", 0, [:])
+    nonisolated(unsafe) private static var namesChecked = Date.distantPast
     private static let lock = NSLock()
 
     static func threads(now: Date = Date()) -> [String: CodexProgressReader.Thread] {
@@ -39,20 +40,35 @@ enum CodexDotThreads {
 
     static func title(of id: String) -> String? { lock.withLock { name(of: id) } }
 
+    /// What was last seen of a session file; files quiet for the whole window are looked at again only now and then.
+    private struct Seen { var size: UInt64; var modified: Date; var checked: Date }
+    nonisolated(unsafe) private static var folders: [String: (modified: Date, files: [URL])] = [:]
+    nonisolated(unsafe) private static var seen: [String: Seen] = [:]
+    /// How often a file that has been quiet for longer than the window is asked about again.
+    private static let quietRecheck: TimeInterval = 5
+
     /// Session files written in the last three hours, from the folders of the past week (a file stays in the
-    /// folder of the day its thread was created).
+    /// folder of the day its thread was created). Folder listings are kept until the folder changes, and only files
+    /// that were written lately are asked about at every look; the rest are re-checked every few seconds.
     private static func recentFiles(now: Date, within: TimeInterval = 3 * 3600) -> [(URL, UInt64, Date)] {
         var out: [(URL, UInt64, Date)] = []
         for back in 0..<7 {
             let day = now.addingTimeInterval(-Double(back) * 86_400)
             let d = Calendar.current.dateComponents([.year, .month, .day], from: day)
             let folder = home.appendingPathComponent(String(format: "sessions/%04d/%02d/%02d", d.year!, d.month!, d.day!))
-            for url in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-            where url.pathExtension == "jsonl" {
-                guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-                      let modified = attrs[.modificationDate] as? Date, now.timeIntervalSince(modified) < within,
-                      let size = (attrs[.size] as? NSNumber)?.uint64Value else { continue }
-                out.append((url, size, modified))
+            guard let dir = ByteScan.stat(folder) else { folders[folder.path] = nil; continue }
+            if folders[folder.path]?.modified != dir.modified {
+                let urls = ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == "jsonl" }
+                folders[folder.path] = (dir.modified, urls)
+            }
+            for url in folders[folder.path]?.files ?? [] {
+                var known = seen[url.path]
+                if known == nil || now.timeIntervalSince(known!.modified) < within + 60 || now.timeIntervalSince(known!.checked) >= quietRecheck {
+                    guard let stat = ByteScan.stat(url) else { seen[url.path] = nil; continue }
+                    known = Seen(size: stat.size, modified: stat.modified, checked: now)
+                    seen[url.path] = known
+                }
+                if let k = known, now.timeIntervalSince(k.modified) < within { out.append((url, k.size, k.modified)) }
             }
         }
         return out
@@ -99,15 +115,17 @@ enum CodexDotThreads {
     /// The name ChatGPT gave the thread, from `session_index.jsonl` (the newest entry wins).
     private static func name(of id: String) -> String? {
         let url = home.appendingPathComponent("session_index.jsonl")
-        let size = ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.uint64Value ?? 0
-        if size != names.size {
+        guard names.path != url.path || names.byID.isEmpty || Date().timeIntervalSince(namesChecked) >= 2 else { return names.byID[id] }
+        namesChecked = Date()
+        let size = ByteScan.stat(url)?.size ?? 0
+        if size != names.size || url.path != names.path {
             var byID: [String: String] = [:]
             for line in ((try? Data(contentsOf: url)) ?? Data()).split(separator: UInt8(ascii: "\n")) {
                 guard let row = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
                       let key = row["id"] as? String, let name = row["thread_name"] as? String, !name.isEmpty else { continue }
                 byID[key] = name
             }
-            names = (size, byID)
+            names = (url.path, size, byID)
         }
         return names.byID[id]
     }

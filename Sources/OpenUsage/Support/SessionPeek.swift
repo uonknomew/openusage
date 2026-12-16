@@ -225,6 +225,8 @@ enum SessionPeekReader {
 @MainActor
 @Observable
 final class SessionPeekModel {
+    /// The card is on screen: only then does its one-second clock tick.
+    var live = false
     var request: AgentRequest?
     var info: SessionPeekInfo?
 }
@@ -262,6 +264,7 @@ final class SessionPeekController {
         let panel = makePanelIfNeeded()
         let changed = shownID != request.desktopID
         self.owner = owner
+        if !model.live { model.live = true }
         if model.request != request { model.request = request }
         if changed { model.info = nil; lastRefresh = .distantPast }
         refreshInfo(request)
@@ -303,7 +306,7 @@ final class SessionPeekController {
         self.owner = nil
         hideToken += 1
         let token = hideToken
-        guard animated else { panel.orderOut(nil); return }
+        guard animated else { panel.orderOut(nil); model.live = false; return }
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = Self.fadeDuration
             ctx.timingFunction = Self.curve
@@ -312,6 +315,7 @@ final class SessionPeekController {
             MainActor.assumeIsolated {
                 guard let self, self.hideToken == token else { return }
                 panel.orderOut(nil)
+                self.model.live = false
             }
         }
     }
@@ -462,7 +466,7 @@ struct PeekCard: View {
     let model: SessionPeekModel
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+        TimelineView(.periodic(from: .now, by: model.live ? 1 : 3600)) { ctx in
             if let r = model.request { content(r, now: ctx.date) } else { Color.clear.frame(height: 1) }
         }
         .frame(width: SessionPeekController.width, alignment: .leading)

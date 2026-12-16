@@ -40,6 +40,10 @@ struct AgentRequest: Identifiable, Equatable {
 enum DurationHistory {
     nonisolated(unsafe) private static var durations: [Double] = []
     nonisolated(unsafe) private static var loadedAt = Date.distantPast
+    nonisolated(unsafe) private static var cursor = SpoolCursor()
+    nonisolated(unsafe) private static var start: [String: Double] = [:]
+    nonisolated(unsafe) private static var finished: [Double] = []
+    nonisolated(unsafe) static var file = URL(fileURLWithPath: NSHomeDirectory() + "/.claude/pacer/events.jsonl")
 
     static func remaining(elapsed: Double) -> (low: Double, high: Double)? {
         if Date().timeIntervalSince(loadedAt) > 60 { reload() }
@@ -49,18 +53,17 @@ enum DurationHistory {
         return (max(5, q(0.25)), max(10, q(0.75)))
     }
 
+    /// Reads only what the hook spool gained since the last minute; a rotated or shortened spool is read afresh.
     private static func reload() {
         loadedAt = Date()
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: NSHomeDirectory() + "/.claude/pacer/events.jsonl")) else { return }
-        var start: [String: Double] = [:]; var out: [Double] = []
-        for line in data.split(separator: UInt8(ascii: "\n")) {
+        let changed = cursor.advance(file, window: nil, reset: { start = [:]; finished = [] }) { line, _ in
             guard let row = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any], let kind = row["kind"] as? String,
-                  let sid = row["sessionId"] as? String, let p = row["promptId"] as? String, let at = row["at"] as? Double else { continue }
+                  let sid = row["sessionId"] as? String, let p = row["promptId"] as? String, let at = row["at"] as? Double else { return }
             let key = sid + "/" + p
             if kind == "prompt", start[key] == nil { start[key] = at }
-            else if kind == "waiting", (row["background"] as? [Any])?.isEmpty ?? true, (row["wakeups"] as? Int ?? 0) == 0, let t0 = start[key], at - t0 > 20 { out.append(at - t0); start[key] = nil }
+            else if kind == "waiting", (row["background"] as? [Any])?.isEmpty ?? true, (row["wakeups"] as? Int ?? 0) == 0, let t0 = start[key], at - t0 > 20 { finished.append(at - t0); start[key] = nil }
         }
-        durations = out
+        if changed { durations = finished }
     }
 }
 
@@ -158,9 +161,15 @@ enum AgentProgressReader {
 
     struct Session { var prompt: String?; var title = ""; var project = ""; var percent: Int?; var last = 0.0
                      var done = false; var attention = false; var pendingInput = false; var start = 0.0
-                     var attentionKind = ""; var background = false; var failed = false }
-    /// The parsed spool, kept until the file's size or modification date changes (it is polled every second).
-    nonisolated(unsafe) private static var parsed: (size: UInt64, modified: Date, sessions: [String: Session])?
+                     var attentionKind = ""; var background = false; var failed = false
+                     /// File offset just past this session's newest record (to forget sessions that scrolled out of the window).
+                     var lastOffset: UInt64 = 0 }
+    /// The spool is followed, not re-read: only the records appended since the last look are parsed (it is polled every
+    /// second and gains a few records in that time). Sessions whose newest record is older than the window are dropped,
+    /// as the old read-the-last-512-KB approach did.
+    nonisolated(unsafe) private static var cursor = SpoolCursor()
+    nonisolated(unsafe) private static var tracked: [String: Session] = [:]
+    static let window: UInt64 = 512 * 1024
     private static let lock = NSLock()
 
     /// Requests worth showing: running now, waiting on the user, or finished and not yet opened by the user.
@@ -170,52 +179,46 @@ enum AgentProgressReader {
     }
 
     private static func readSessions() -> [String: Session] {
-        let attrs = try? FileManager.default.attributesOfItem(atPath: file.path)
-        let fileSize = (attrs?[.size] as? NSNumber)?.uint64Value ?? 0
-        let modified = (attrs?[.modificationDate] as? Date) ?? .distantPast
-        if let parsed, parsed.size == fileSize, parsed.modified == modified { return parsed.sessions }
-        guard let handle = try? FileHandle(forReadingFrom: file) else { return [:] }
-        defer { try? handle.close() }
-        let size = (try? handle.seekToEnd()) ?? 0
-        let window: UInt64 = 512 * 1024
-        try? handle.seek(toOffset: size > window ? size - window : 0)
-        guard let data = try? handle.readToEnd(), !data.isEmpty else { return [:] }
-
-        var sessions: [String: Session] = [:]
-        for line in data.split(separator: UInt8(ascii: "\n")) {
+        cursor.advance(file, window: window, reset: { tracked = [:] }) { line, next in
             guard let row = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
-                  let sid = row["sessionId"] as? String, let at = row["at"] as? Double, let kind = row["kind"] as? String else { continue }
-            var s = sessions[sid] ?? Session()
-            let prompt = row["promptId"] as? String
-            if let project = row["project"] as? String, !project.isEmpty { s.project = project }
-            switch kind {
-            case "metadata":
-                if let t = row["title"] as? String, !t.isEmpty { s.title = t }
-            case "prompt":
-                if prompt != s.prompt { s.prompt = prompt; s.percent = nil; s.done = false; s.attention = false; s.start = at; s.background = false; s.failed = false }
-                s.last = at
-            case "progress":
-                if prompt == s.prompt, let p = row["progress"] as? Int { s.percent = p; s.last = at }
-            case "toolStart", "toolEnd", "agentResult":
-                if prompt == s.prompt { s.last = max(s.last, at); if kind == "toolEnd" { s.attention = false } }
-                if kind == "toolStart", let a = row["attention"] as? String, a != "none" { s.attention = true; s.attentionKind = a }
-            case "approval", "input":
-                if prompt == s.prompt { s.attention = true; s.attentionKind = kind; s.last = at }
-            case "attentionCleared":
-                if prompt == s.prompt { s.attention = false }
-            case "waiting":
-                guard prompt == s.prompt else { break }
-                if (row["background"] as? [Any])?.isEmpty ?? true, (row["wakeups"] as? Int ?? 0) == 0 { s.done = true; s.background = false }
-                else { s.background = true }
-                s.last = at
-            case "failure":
-                if prompt == s.prompt { s.done = true; s.failed = true; s.last = at }
-            default: break
-            }
-            sessions[sid] = s
+                  let sid = row["sessionId"] as? String, let at = row["at"] as? Double, let kind = row["kind"] as? String else { return }
+            var s = tracked[sid] ?? Session()
+            apply(row, kind: kind, at: at, to: &s)
+            s.lastOffset = next
+            tracked[sid] = s
         }
-        parsed = (fileSize, modified, sessions)
-        return sessions
+        let floor = cursor.stat.map { $0.size > window ? $0.size - window : 0 } ?? 0
+        if floor > 0, tracked.values.contains(where: { $0.lastOffset <= floor }) { tracked = tracked.filter { $0.value.lastOffset > floor } }
+        return tracked
+    }
+
+    private static func apply(_ row: [String: Any], kind: String, at: Double, to s: inout Session) {
+        let prompt = row["promptId"] as? String
+        if let project = row["project"] as? String, !project.isEmpty { s.project = project }
+        switch kind {
+        case "metadata":
+            if let t = row["title"] as? String, !t.isEmpty { s.title = t }
+        case "prompt":
+            if prompt != s.prompt { s.prompt = prompt; s.percent = nil; s.done = false; s.attention = false; s.start = at; s.background = false; s.failed = false }
+            s.last = at
+        case "progress":
+            if prompt == s.prompt, let p = row["progress"] as? Int { s.percent = p; s.last = at }
+        case "toolStart", "toolEnd", "agentResult":
+            if prompt == s.prompt { s.last = max(s.last, at); if kind == "toolEnd" { s.attention = false } }
+            if kind == "toolStart", let a = row["attention"] as? String, a != "none" { s.attention = true; s.attentionKind = a }
+        case "approval", "input":
+            if prompt == s.prompt { s.attention = true; s.attentionKind = kind; s.last = at }
+        case "attentionCleared":
+            if prompt == s.prompt { s.attention = false }
+        case "waiting":
+            guard prompt == s.prompt else { break }
+            if (row["background"] as? [Any])?.isEmpty ?? true, (row["wakeups"] as? Int ?? 0) == 0 { s.done = true; s.background = false }
+            else { s.background = true }
+            s.last = at
+        case "failure":
+            if prompt == s.prompt { s.done = true; s.failed = true; s.last = at }
+        default: break
+        }
     }
 
     static func requests(from sessions: [String: Session], now: Date, dismissed: Set<String>) -> [AgentRequest] {

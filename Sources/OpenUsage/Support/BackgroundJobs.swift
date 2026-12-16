@@ -77,6 +77,8 @@ struct BackgroundJob: Identifiable, Equatable {
 enum BackgroundJobReader {
     /// `OPENUSAGE_PROGRESS_DIR` points a test copy at another folder (ignored in the installed app).
     nonisolated(unsafe) static var folder = URL(fileURLWithPath: TestHooks.env("OPENUSAGE_PROGRESS_DIR") ?? (NSHomeDirectory() + "/Claude/progress"))
+    nonisolated(unsafe) private static var cache: [String: (stat: ByteScan.Stat, job: BackgroundJob?)] = [:]
+    private static let cacheLock = NSLock()
     static let staleAfter: TimeInterval = 10 * 60
     static let keepDone: TimeInterval = 2 * 60
     static let keepFailed: TimeInterval = 10 * 60
@@ -85,11 +87,20 @@ enum BackgroundJobReader {
     static func current(now: Date = Date()) -> [BackgroundJob] {
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         var jobs: [BackgroundJob] = []
+        cacheLock.lock(); defer { cacheLock.unlock() }
+        var live = Set<String>()
         for file in files where file.pathExtension == "json" {
-            guard let data = try? Data(contentsOf: file), let job = parse(data, fallbackID: file.deletingPathExtension().lastPathComponent),
-                  isVisible(job, now: now) else { continue }
-            jobs.append(job)
+            // A job file is read again only when it was rewritten.
+            guard let stat = ByteScan.stat(file) else { continue }
+            live.insert(file.path)
+            let parsed: BackgroundJob?
+            if let hit = cache[file.path], hit.stat == stat { parsed = hit.job } else {
+                parsed = (try? Data(contentsOf: file)).flatMap { parse($0, fallbackID: file.deletingPathExtension().lastPathComponent) }
+                cache[file.path] = (stat, parsed)
+            }
+            if let job = parsed, isVisible(job, now: now) { jobs.append(job) }
         }
+        if cache.keys.contains(where: { !live.contains($0) }) { cache = cache.filter { live.contains($0.key) } }
         return jobs.sorted {
             if ($0.state == .running) != ($1.state == .running) { return $0.state == .running }
             return ($0.started ?? $0.updated, $0.id) < ($1.started ?? $1.updated, $1.id)

@@ -1,0 +1,40 @@
+import AppKit
+import Testing
+@testable import OpenUsage
+
+/// A hidden task panel is not kept up to date (that cost CPU on every change); it must be current the moment it shows.
+@MainActor
+@Suite(.serialized)
+struct HiddenTaskPanelTests {
+    @Test func panelCatchesUpWhenItShows() async throws {
+        guard let screen = NSScreen.screens.first else { return }
+        func request(_ id: String) -> AgentRequest {
+            AgentRequest(id: id, desktopID: "local_" + id, promptID: "p", title: "Task " + id, project: "", percent: 40,
+                         phase: .working, updatedAt: Date(), startedAt: Date(), remaining: nil)
+        }
+        let monitor = AgentSessionMonitor()
+        let item = NSRect(x: screen.frame.midX, y: screen.frame.maxY - 24, width: 24, height: 24)
+        let overlay = WorkingOverlayController(monitor: monitor, anchor: { (item, screen) }, isSuppressed: { false })
+
+        monitor.apply([request("a")], onScreen: nil, claudeIsFrontmost: false)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(overlay.model.items.isEmpty && !overlay.model.live)
+
+        overlay.peek(request("a"), duration: 30)
+        #expect(overlay.model.items.map(\.id) == ["a"] && overlay.model.live)
+        let oneRow = try #require(overlay.islandOnScreen).height
+        overlay.closeNow()
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(!overlay.model.live)
+
+        monitor.apply([request("a"), request("b")], onScreen: nil, claudeIsFrontmost: false)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(overlay.model.items.count == 1)
+
+        overlay.peek(request("b"), duration: 30)
+        #expect(overlay.model.items.count == 2 && overlay.model.lines.count >= 2)
+        #expect(try #require(overlay.islandOnScreen).height > oneRow)
+        overlay.closeNow()
+        try await Task.sleep(for: .milliseconds(600))
+    }
+}

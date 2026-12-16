@@ -12,10 +12,15 @@ enum CodexProgressReader {
     nonisolated(unsafe) static var file = URL(fileURLWithPath: NSHomeDirectory() + "/.codex/pacer/hooks/events.jsonl")
 
     struct Thread { var turn = ""; var start = 0.0; var last = 0.0; var done = true; var agents = 0
-                    var ended = false; var transcript: String?; var title: String?; var dot = false }
+                    var ended = false; var transcript: String?; var title: String?; var dot = false
+                    /// File offset just past this thread's newest record (to forget threads that scrolled out of the window).
+                    var lastOffset: UInt64 = 0 }
     /// Which program started a thread (`codex_exec` for headless one-shot runs), read once from its session file.
     nonisolated(unsafe) private static var originators: [String: String] = [:]
-    nonisolated(unsafe) private static var parsed: (size: UInt64, modified: Date, threads: [String: Thread])?
+    /// The hook spool is followed, not re-read: only the records appended since the last look are parsed.
+    nonisolated(unsafe) private static var cursor = SpoolCursor()
+    nonisolated(unsafe) private static var tracked: [String: Thread] = [:]
+    static let window: UInt64 = 256 * 1024
     private static let lock = NSLock()
 
     static func current(now: Date = Date(), dismissed: Set<String> = []) -> [AgentRequest] {
@@ -33,43 +38,43 @@ enum CodexProgressReader {
     }
 
     private static func readThreads() -> [String: Thread] {
-        let attrs = try? FileManager.default.attributesOfItem(atPath: file.path)
-        let size = (attrs?[.size] as? NSNumber)?.uint64Value ?? 0
-        let modified = (attrs?[.modificationDate] as? Date) ?? .distantPast
-        if let parsed, parsed.size == size, parsed.modified == modified { return parsed.threads }
-        guard let handle = try? FileHandle(forReadingFrom: file) else { return [:] }
-        defer { try? handle.close() }
-        let window: UInt64 = 256 * 1024
-        try? handle.seek(toOffset: size > window ? size - window : 0)
-        guard let data = try? handle.readToEnd() else { return [:] }
-        let threads = threads(from: data.split(separator: UInt8(ascii: "\n")).map { Data($0) })
-        parsed = (size, modified, threads)
-        return threads
+        cursor.advance(file, window: window, reset: { tracked = [:] }) { line, next in
+            guard let row = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any] else { return }
+            apply(row, to: &tracked, offset: next)
+        }
+        let floor = cursor.stat.map { $0.size > window ? $0.size - window : 0 } ?? 0
+        if floor > 0, tracked.values.contains(where: { $0.lastOffset <= floor }) { tracked = tracked.filter { $0.value.lastOffset > floor } }
+        return tracked
     }
 
     static func threads(from lines: [Data]) -> [String: Thread] {
         var threads: [String: Thread] = [:]
         for line in lines {
-            guard let row = try? JSONSerialization.jsonObject(with: line) as? [String: Any], let id = row["thread"] as? String,
-                  let at = row["at"] as? Double, let event = row["event"] as? String else { continue }
-            var t = threads[id] ?? Thread()
-            if let path = row["transcript"] as? String, !path.isEmpty { t.transcript = path }
-            let ownTurn = row["agent"] is NSNull || row["agent"] == nil
-            switch event {
-            case "UserPromptSubmit" where ownTurn:
-                t.turn = (row["turn"] as? String) ?? "\(at)"; t.start = at; t.done = false; t.agents = 0
-            case "Stop" where ownTurn, "Interrupt" where ownTurn:
-                t.done = true; t.agents = 0
-            case "SessionEnd":
-                t.done = true; t.agents = 0; t.ended = true
-            case "SubagentStart": t.agents += 1
-            case "SubagentStop": t.agents = max(0, t.agents - 1)
-            default: break
-            }
-            t.last = at
-            threads[id] = t
+            guard let row = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
+            apply(row, to: &threads, offset: 0)
         }
         return threads
+    }
+
+    private static func apply(_ row: [String: Any], to threads: inout [String: Thread], offset: UInt64) {
+        guard let id = row["thread"] as? String, let at = row["at"] as? Double, let event = row["event"] as? String else { return }
+        var t = threads[id] ?? Thread()
+        if let path = row["transcript"] as? String, !path.isEmpty { t.transcript = path }
+        let ownTurn = row["agent"] is NSNull || row["agent"] == nil
+        switch event {
+        case "UserPromptSubmit" where ownTurn:
+            t.turn = (row["turn"] as? String) ?? "\(at)"; t.start = at; t.done = false; t.agents = 0
+        case "Stop" where ownTurn, "Interrupt" where ownTurn:
+            t.done = true; t.agents = 0
+        case "SessionEnd":
+            t.done = true; t.agents = 0; t.ended = true
+        case "SubagentStart": t.agents += 1
+        case "SubagentStop": t.agents = max(0, t.agents - 1)
+        default: break
+        }
+        t.last = at
+        t.lastOffset = offset
+        threads[id] = t
     }
 
     static func requests(from threads: [String: Thread], now: Date, dismissed: Set<String>) -> [AgentRequest] {

@@ -59,6 +59,8 @@ final class TaskPanelModel {
     var highlighted: String?
     /// Flipped on just after the panel shows, so its rows rise in one after another.
     var revealed = false
+    /// The panel is on screen: only then does its one-second clock tick.
+    var live = false
     /// Row frames in the panel's top-left coordinate space, reported by the view.
     @ObservationIgnored var rowFrames: [String: CGRect] = [:]
     /// Type-to-search: what has been typed while the cursor rests on the panel, the matching sessions, and the picked one.
@@ -130,7 +132,7 @@ struct TaskPanelView: View {
     private var done: Int { items.filter { $0.phase == .done }.count }
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
+        TimelineView(.periodic(from: .now, by: model.live ? 1 : 3600)) { context in
             VStack(alignment: .leading, spacing: 0) {
                 header
                     .padding(.top, 12)
@@ -749,15 +751,24 @@ final class WorkingOverlayController {
         let (items, jobs) = withObservationTracking { (monitor.requests, monitor.jobs) } onChange: { [weak self] in
             Task { @MainActor [weak self] in self?.observe() }
         }
-        model.items = items
-        model.jobs = jobs
-        rebuildLines()
+        latest = (items, jobs)
+        // A hidden panel's views would still be re-rendered on every change; it is brought up to date when it shows.
+        if isShown || hoverWanted || peekActive { rebuildLines() } else { render() }
     }
 
+    /// What the monitor last reported (the model only follows it while the panel is in use).
+    private var latest: (items: [AgentRequest], jobs: [BackgroundJob]) = ([], [])
+
     private func rebuildLines() {
+        updateLines()
+        render()
+    }
+
+    private func updateLines() {
+        if model.items != latest.items { model.items = latest.items }
+        if model.jobs != latest.jobs { model.jobs = latest.jobs }
         let lines = TaskLine.lines(model.items, lookup: DesktopSessionDirectory.entry(forDesktopID:), sort: .current, jobs: model.jobs)
         if lines != model.lines { model.lines = lines }
-        render()
     }
 
     /// Re-evaluates visibility now (the dashboard opened or closed).
@@ -967,6 +978,7 @@ final class WorkingOverlayController {
     private func render() {
         guard hoverWanted || peekActive, !isSuppressed(), let anchor = anchor() else { hide(); return }
         let panel = makePanelIfNeeded()
+        if !isShown { updateLines(); model.live = true }
         hosting.layoutSubtreeIfNeeded()
         let content = NSSize(width: PacerStyle.width, height: ceil(hosting.intrinsicContentSize.height))
         let geometry = Self.layout(content: content, anchor: anchor.rect, screenFrame: anchor.screen.frame)
@@ -1050,6 +1062,7 @@ final class WorkingOverlayController {
         let finish: @MainActor @Sendable () -> Void = { [weak self] in
             guard let self, self.generation == token else { return }
             panel.orderOut(nil)
+            self.model.live = false
         }
         guard !reduceMotion, let anchor = anchor() else { finish(); return }
         let seed = seedRect(anchor.rect, panel: panel)
@@ -1100,7 +1113,7 @@ enum TaskPanelSnapshot {
     static func scheduleIfRequested(_ overlay: WorkingOverlayController) {
         guard TestHooks.env("OPENUSAGE_SNAPSHOT_TASKPANEL") != nil else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
-            let first = overlay.model.items.first
+            let first = AgentSessionMonitor.shared.requests.first
             overlay.peek(first ?? AgentRequest(id: "", desktopID: "", promptID: "", title: "", project: "", percent: nil, phase: .done,
                                                updatedAt: Date(), startedAt: Date(), remaining: nil), duration: 8)
             let f = overlay.panel?.frame ?? .zero

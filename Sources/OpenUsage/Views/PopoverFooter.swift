@@ -3,6 +3,7 @@ import SwiftUI
 /// A screen's footer chrome: app identity, refresh status, dashboard actions, and copy confirmation.
 /// It uses the screen it belongs to, so during a slide each mounted page draws its own footer.
 struct PopoverFooter: View {
+    @Environment(\.popoverIsVisible) private var shown
     @State private var jokeSeed = Int.random(in: 0..<10_000)
     let screen: PopoverScreen
     let layout: LayoutStore
@@ -70,7 +71,7 @@ struct PopoverFooter: View {
         Button {
             refreshNow()
         } label: {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
+            TimelineView(.periodic(from: .now, by: shown ? 1 : 3600)) { context in
                 HStack(spacing: 5) {
                     Text(updateStatusText(now: context.date))
                         .monospacedDigit()
